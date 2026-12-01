@@ -21,6 +21,10 @@ import { getPersonnelScope } from '@/lib/personnel-scope'
 import prisma from '@/lib/prisma'
 import { inspectionHref } from '@/lib/inspection-ref'
 import { resolveInspectionDeliveryId } from '@/lib/inspection-ref-server'
+import {
+  documentNumberPrefix,
+  nextDocumentNumber,
+} from '@/lib/document-number'
 
 // ─── Types returned to the client ────────────────────────────────────────────
 
@@ -1028,32 +1032,28 @@ export interface SaveAirInput {
 
 /** Next `IAR-<year>-NNN` number for the given year. */
 async function nextIarNo(year: number): Promise<string> {
-  const prefix = `IAR-${year}-`
   const rows = await prisma.iarRecord.findMany({
-    where: { iar_no: { startsWith: prefix } },
+    where: { iar_no: { startsWith: documentNumberPrefix('IAR', year) } },
     select: { iar_no: true },
   })
-  let max = 0
-  for (const row of rows) {
-    const n = Number(row.iar_no?.slice(prefix.length))
-    if (Number.isFinite(n)) max = Math.max(max, n)
-  }
-  return `${prefix}${String(max + 1).padStart(3, '0')}`
+  return nextDocumentNumber(
+    rows.map((row) => row.iar_no),
+    'IAR',
+    year
+  )
 }
 
 /** Next `INV-<year>-NNN` number for the given year. */
 async function nextInvoiceNo(year: number): Promise<string> {
-  const prefix = `INV-${year}-`
   const rows = await prisma.iarRecord.findMany({
-    where: { iar_invoice_no: { startsWith: prefix } },
+    where: { iar_invoice_no: { startsWith: documentNumberPrefix('INV', year) } },
     select: { iar_invoice_no: true },
   })
-  let max = 0
-  for (const row of rows) {
-    const n = Number(row.iar_invoice_no?.slice(prefix.length))
-    if (Number.isFinite(n)) max = Math.max(max, n)
-  }
-  return `${prefix}${String(max + 1).padStart(3, '0')}`
+  return nextDocumentNumber(
+    rows.map((row) => row.iar_invoice_no),
+    'INV',
+    year
+  )
 }
 
 /** Persists a generated AIR/IAR against the latest inspection of a delivery. */

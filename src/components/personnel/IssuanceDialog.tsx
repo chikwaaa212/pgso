@@ -26,6 +26,7 @@ import {
   approveRequestWithIssuance,
   createDirectIssuance,
   getIssuanceFormOptions,
+  getSuggestedIssuanceDocNo,
   updateEmployeePosting,
   type EvaluateLineInput,
   type IssuanceAssetOption,
@@ -382,6 +383,9 @@ export function IssuanceEvaluateDialog({
   const [fppCode, setFppCode] = useState("");
   const [office, setOffice] = useState("PGSO");
   const [docNo, setDocNo] = useState("");
+  // True once the operator edits the number — stop overriding their value with
+  // the system suggestion.
+  const [docNoTouched, setDocNoTouched] = useState(false);
   const [docDate, setDocDate] = useState(today);
   const [description, setDescription] = useState("");
   const [propertyNo, setPropertyNo] = useState("");
@@ -654,6 +658,20 @@ export function IssuanceEvaluateDialog({
   const total = grandTotal;
   const docType: IssuanceDocType =
     headerDocType === "RIS" ? "RIS" : (docTypeChoice ?? headerDocType);
+  // Document numbers are system-assigned (PAR/ICS/RIS-YYYY-NNN). Suggest the
+  // next one so the operator never invents a value; a typed override wins.
+  useEffect(() => {
+    if (!open || !isForIssuance || docNoTouched) return;
+    let cancelled = false;
+    getSuggestedIssuanceDocNo(docType)
+      .then((next) => {
+        if (!cancelled && next) setDocNo(next);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isForIssuance, docType, docNoTouched]);
   /** True once at least one line has a selected item (drives live totals). */
   const hasPickedItems = calcs.some((c) => c.picked !== null);
 
@@ -707,7 +725,6 @@ export function IssuanceEvaluateDialog({
       ? entity.trim() !== "" &&
         (docType !== "RIS" ||
           (division.trim() !== "" && fppCode.trim() !== "")) &&
-        docNo.trim() !== "" &&
         docDate !== "" &&
         fromName.trim() !== "" &&
         rowsValid &&
@@ -755,7 +772,6 @@ export function IssuanceEvaluateDialog({
             ? entity.trim() !== "" &&
               (docType !== "RIS" ||
                 (division.trim() !== "" && fppCode.trim() !== "")) &&
-              docNo.trim() !== "" &&
               docDate !== "" &&
               fromName.trim() !== ""
             : true;
@@ -1704,16 +1720,19 @@ export function IssuanceEvaluateDialog({
                 ) : null}
                 <Field
                   label={`${docType} No.`}
-                  required
                   className={
                     multi ? "md:col-span-3 xl:col-span-5" : "md:col-span-3 xl:col-span-2"
                   }
+                  hint="Assigned automatically. Edit only to match a pre-printed form."
                 >
                   <Input
                     className="w-full"
                     value={docNo}
-                    onChange={(e) => setDocNo(e.target.value)}
-                    placeholder={`e.g. ${docType}-2026-001`}
+                    onChange={(e) => {
+                      setDocNo(e.target.value);
+                      setDocNoTouched(true);
+                    }}
+                    placeholder={`e.g. ${docType}-${now.getFullYear()}-001`}
                   />
                 </Field>
                 {!multi ? (

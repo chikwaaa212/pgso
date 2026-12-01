@@ -11,6 +11,10 @@ import {
   resolveIssuanceDocType,
   type IssuanceDocType,
 } from '@/lib/issuance-rules'
+import {
+  currentDocumentYear,
+  nextDocumentNumber,
+} from '@/lib/document-number'
 import { parseTransferDestination } from '@/lib/transfer-target'
 import { assetOptionDisabledReason } from '@/lib/asset-option'
 import { classifyCondition } from '@/lib/reporting'
@@ -803,6 +807,56 @@ function clean(v: string | undefined): string {
   return v?.trim() ?? ''
 }
 
+/**
+ * Resolve the document number for a new issuance.
+ *
+ * `requested` (the value prefilled in the dialog) is kept when it is still
+ * unused; otherwise the next `PAR/ICS/RIS-<year>-NNN` is assigned. Raw SQL
+ * keeps this working even when the generated Prisma client predates the
+ * `issuance_records` migration (see the note at the top of this module).
+ */
+async function resolveIssuanceDocNo(
+  docType: IssuanceDocType,
+  year: number,
+  requested?: string
+): Promise<string> {
+  const rows = await prisma.$queryRaw<Array<{ doc_no: string | null }>>`
+    SELECT doc_no FROM issuance_records
+    WHERE doc_no LIKE ${`${docType}-${year}-%`}`
+  const want = clean(requested)
+  if (
+    want &&
+    !rows.some(
+      (row) => clean(row.doc_no ?? undefined).toUpperCase() === want.toUpperCase()
+    )
+  ) {
+    return want
+  }
+  return nextDocumentNumber(
+    rows.map((row) => row.doc_no),
+    docType,
+    year
+  )
+}
+
+/**
+ * System-suggested document number for the issuance dialog. The server still
+ * assigns one on save when the field is left blank, so this is only a preview.
+ */
+export async function getSuggestedIssuanceDocNo(
+  docType: IssuanceDocType
+): Promise<string> {
+  const safe: IssuanceDocType =
+    docType === 'PAR' || docType === 'ICS' ? docType : 'RIS'
+  try {
+    return await resolveIssuanceDocNo(safe, currentDocumentYear())
+  } catch (e) {
+    console.error('[getSuggestedIssuanceDocNo]', e)
+    return ''
+  }
+}
+
+
 async function requireUserId(): Promise<string | null> {
   try {
     const supabase = await createClient()
@@ -831,7 +885,7 @@ async function evaluateAndAssign(
   const inventoryId = clean(input.inventoryId) || null
   const quantity = Math.max(1, Math.floor(Number(input.quantity) || 1))
   const entity = clean(input.entity)
-  const docNo = clean(input.docNo)
+  const docNoInput = clean(input.docNo)
   const docDate = clean(input.docDate)
 
   if (!employeeId) return { error: 'Select the employee receiving the item.' }
@@ -968,9 +1022,21 @@ async function evaluateAndAssign(
     if (!clean(input.fppCode))
       return { error: 'FPP Code is required on a RIS.' }
   }
-  if (!docNo) return { error: `${docType} No. is required.` }
   if (!docDate || Number.isNaN(Date.parse(docDate)))
     return { error: 'A valid document date is required.' }
+  // Document numbers are system-assigned (PAR/ICS/RIS-YYYY-NNN) so an operator
+  // never has to invent one; a typed value is still honoured when unused.
+  let docNo: string
+  try {
+    docNo = await resolveIssuanceDocNo(
+      docType,
+      new Date(docDate).getUTCFullYear(),
+      docNoInput
+    )
+  } catch (e) {
+    console.error('[evaluateAndAssign:docNo]', e)
+    return { error: `Could not generate the ${docType} No. Please try again.` }
+  }
 
   const fromName = clean(input.fromName)
   const toName = clean(input.toName) || employeeName || ''
@@ -1559,7 +1625,6 @@ async function evaluateConsolidated(
     input.docType === 'PAR' || input.docType === 'ICS' ? input.docType : null
   const docType =
     suggestedDocType === 'RIS' ? 'RIS' : (requestedDocType ?? suggestedDocType)
-  const docNo = docNoBase
 
   if (!entity) return { error: 'Entity name is required.' }
   if (docType === 'RIS') {
@@ -1568,9 +1633,21 @@ async function evaluateConsolidated(
     if (!clean(input.fppCode))
       return { error: 'FPP Code is required on a RIS.' }
   }
-  if (!docNo) return { error: `${docType} No. is required.` }
   if (!docDate || Number.isNaN(Date.parse(docDate)))
     return { error: 'A valid document date is required.' }
+  // Document numbers are system-assigned (PAR/ICS/RIS-YYYY-NNN) so an operator
+  // never has to invent one; a typed value is still honoured when unused.
+  let docNo: string
+  try {
+    docNo = await resolveIssuanceDocNo(
+      docType,
+      new Date(docDate).getUTCFullYear(),
+      docNoBase
+    )
+  } catch (e) {
+    console.error('[evaluateConsolidated:docNo]', e)
+    return { error: `Could not generate the ${docType} No. Please try again.` }
+  }
 
   const fromName = clean(input.fromName)
   const toName = clean(input.toName) || employeeName || ''
