@@ -17,7 +17,7 @@ export function EmployeeChrome({
     <div className={layoutStyles.shell}>
       <EmployeeNavbar userName={userName} userDetail={userDetail} />
       <div className={layoutStyles.body}>
-        <EmployeeSidebar />
+        <EmployeeSidebar userName={userName} userDetail={userDetail} />
         <div className={layoutStyles.main}>{children}</div>
       </div>
     </div>

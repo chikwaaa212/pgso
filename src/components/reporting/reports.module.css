@@ -451,6 +451,11 @@
   width: 26%;
 }
 
+/* Full-width breakdown panels give names more room before ellipsizing. */
+.breakdownSplit .cellText {
+  max-width: 48ch;
+}
+
 .breakdown {
   display: flex;
   flex-direction: column;

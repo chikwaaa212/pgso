@@ -209,19 +209,6 @@
   margin-left: 1.5rem;
 }
 
-.forgotLink {
-  font-size: 0.875rem;
-  font-weight: 500;
-  color: var(--color-navy-600);
-  text-decoration: none;
-  transition-property: color;
-  transition-timing-function: ease;
-}
-
-.forgotLink:hover {
-  color: var(--color-navy-900);
-}
-
 .submitButton {
   width: 100%;
   font-weight: 600;

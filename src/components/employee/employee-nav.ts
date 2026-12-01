@@ -48,9 +48,9 @@ export function buildEmployeeNav(): EmployeeNavModel {
       icon: Package,
       links: [
         {
-          label: "My Assets",
-          href: "/employee/assets",
-          description: "Assigned assets and PAR / ICS documents",
+          label: "Assigned",
+          href: "/employee/assigned",
+          description: "Assigned assets and transfers to me",
           icon: Package,
         },
       ],

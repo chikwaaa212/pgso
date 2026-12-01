@@ -24,7 +24,6 @@ import {
 import {
   getMyAssets,
   getMyAssetRequests,
-  getMyDocs,
   getMyRequestOptions,
   getMyRequests,
 } from '@/app/employee/actions'
@@ -122,13 +121,13 @@ const MAP: Record<string, NavPrefetchEntry[]> = {
       staleTime: 30_000,
     },
   ],
-  // employee/assets/page.tsx: buildQueryKey({ module: 'employee', resource: 'assets' }) + {assets,docs,requests}
-  '/employee/assets': [
+  // employee/assigned/page.tsx: buildQueryKey({ module: 'employee', resource: 'assets' }) + {assets,requests}
+  '/employee/assigned': [
     {
       key: buildQueryKey({ module: 'employee', resource: 'assets' }),
       run: () =>
-        Promise.all([getMyAssets(), getMyDocs(), getMyAssetRequests()]).then(
-          ([assets, docs, requests]) => ({ assets, docs, requests })
+        Promise.all([getMyAssets(), getMyAssetRequests()]).then(
+          ([assets, requests]) => ({ assets, requests })
         ),
       staleTime: 30_000,
     },

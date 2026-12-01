@@ -971,7 +971,7 @@ export async function getAssetAvailabilityReport(): Promise<AssetAvailabilityRep
           .filter((r) => r.cls === 'in-use')
           .reduce((n, r) => n + r.items, 0)
         // Everything that is not issuable and not with a custodian —
-        // out of stock, maintenance, retired, lost/disposed, or unrecorded.
+        // out of stock, maintenance, disposed, lost, or unrecorded.
         const unavailable = Math.max(0, total - available - inUse)
 
         return {

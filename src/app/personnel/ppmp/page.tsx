@@ -1,5 +1,9 @@
-/**
- * PPMP landing page = planning itself. Importing a workbook is still available
- * from the planning header, so the extra workspace card screen is gone.
- */
-export { default } from "./planning/page";
+import { SystemPlanWorkspace } from "./SystemPlanWorkspace";
+
+export const metadata = {
+  title: "PPMP Planning · PGSO",
+};
+
+export default function PpmpPlanningPage() {
+  return <SystemPlanWorkspace />;
+}

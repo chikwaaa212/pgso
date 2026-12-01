@@ -38,6 +38,13 @@ const ASSET_PATH_RE =
   /\/(?:personnel|super-admin)\/assets\/(?:(stock|unit)\/)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?=$|[/?#])/i;
 
 /**
+ * Stock tags are generated as `/personnel/stocks/{id}` (see `stockPageUrl`).
+ * Older tags used the `/personnel/assets/stock/{id}` alias handled above.
+ */
+const STOCK_PATH_RE =
+  /\/(?:personnel|super-admin)\/stocks\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?=$|[/?#])/i;
+
+/**
  * Recognize an asset tag from either an asset page URL (what we generate) or
  * an explicit `{"kind":"PGSO-ASSET","id":"…"}` payload. Returns null for
  * anything else so the caller can fall back to request/issue handling.
@@ -66,6 +73,9 @@ export function parseAssetTagRef(text: string): AssetTagRef | null {
     }
   }
 
+  const stock = raw.match(STOCK_PATH_RE);
+  if (stock) return { id: stock[1], kind: "stock" };
+
   const m = raw.match(ASSET_PATH_RE);
   if (!m) return null;
   const kind = m[1] === "stock" ? "stock" : m[1] === "unit" ? "unit" : "asset";
@@ -76,5 +86,10 @@ export function parseAssetTagRef(text: string): AssetTagRef | null {
 export function assetTagHref(ref: AssetTagRef, superAdmin = false): string {
   const base = superAdmin ? "/super-admin/assets" : "/personnel/assets";
   if (ref.kind === "unit") return `${base}/unit/${ref.id}`;
-  return ref.kind === "stock" ? `${base}/stock/${ref.id}` : `${base}/${ref.id}`;
+  if (ref.kind === "stock") {
+    // Each portal has its own stock record view; personnel stock detail is
+    // /personnel/stocks, not the legacy /personnel/assets/stock alias.
+    return superAdmin ? `${base}/stock/${ref.id}` : `/personnel/stocks/${ref.id}`;
+  }
+  return `${base}/${ref.id}`;
 }

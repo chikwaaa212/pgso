@@ -40,6 +40,7 @@ export function EditDeliveryModal({
 
   const previewData: PreviewData = {
     ...draft.step1,
+    accountCode: draft.step1.accountCode ?? draft.step3.items[0]?.code ?? "",
     ...draft.step2,
     ...draft.recipient,
     items: draft.step3.items,

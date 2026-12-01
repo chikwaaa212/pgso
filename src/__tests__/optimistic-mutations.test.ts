@@ -156,7 +156,7 @@ describe("custom columns: optimistic fields + cell failure toast", () => {
   });
 });
 
-describe("personnel stocks ledger: passed-only, no manual add", () => {
+describe("personnel stocks ledger: passed-only source + direct add", () => {
   const page = src("../app/personnel/stocks/page.tsx");
   it("filters the ledger to passed-inspection sources", () => {
     assert.match(page, /passedOnly: true/);
@@ -168,10 +168,15 @@ describe("personnel stocks ledger: passed-only, no manual add", () => {
     assert.match(page, /filtered\.slice\(/);
     assert.ok(!page.includes("filters: { q:"), "search never hits the server");
   });
-  it("no manual add/edit dialog or saveInventoryItem call", () => {
-    assert.ok(!page.includes("saveInventoryItem"), "manual add removed");
-    assert.ok(!page.includes("Add stock"), "no add-stock action");
-    assert.ok(!page.includes("useMasterData"), "no master-data form state");
+  it("offers direct stock entry through the shared AddStockDialog", () => {
+    assert.match(page, /AddStockDialog/);
+    assert.match(page, /onSaved=\{reload\}/);
+  });
+  it("shared dialog saves through saveInventoryItem and strict master data", () => {
+    const dialog = src("../components/personnel/AddStockDialog.tsx");
+    assert.match(dialog, /saveInventoryItem/);
+    assert.match(dialog, /useMasterData/);
+    assert.match(dialog, /Add stock/);
   });
 });
 

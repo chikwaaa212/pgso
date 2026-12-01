@@ -6,5 +6,5 @@ export default async function StockDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  redirect(`/personnel/assets/${id}`);
+  redirect(`/personnel/stocks/${id}`);
 }

@@ -1,0 +1,31 @@
+/* Assigned - page-specific pieces on top of the shared employee page shell
+   (../page-shell.module.css). The assigned/transferred list is a single data
+   table like the employee requests page, plus the compact tag cell. */
+
+.itemMain {
+  display: block;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--color-navy-900);
+}
+
+.qtyCell {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--color-navy-900);
+}
+
+.tagCell {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+/* "Received" cell: source/doc label plus the See RIS/PAR action that opens
+   the same issuance overlay used on the employee requests page. */
+.receivedCell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+}

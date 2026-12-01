@@ -175,6 +175,8 @@ describe('asset availability & status', () => {
     assert.equal(classifyAvailability('assigned'), 'in-use')
     assert.equal(classifyAvailability('in use'), 'in-use')
     assert.equal(classifyAvailability('maintenance'), 'unavailable')
+    assert.equal(classifyAvailability('disposed'), 'unavailable')
+    // Legacy value still classifies as unavailable.
     assert.equal(classifyAvailability('retired'), 'unavailable')
     assert.equal(classifyAvailability('out of stock'), 'unavailable')
     assert.equal(classifyAvailability(''), 'unspecified')

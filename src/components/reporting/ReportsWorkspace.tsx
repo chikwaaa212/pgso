@@ -1350,126 +1350,122 @@ export function ReportsWorkspace({ portal }: { portal: Portal }) {
                 </div>
               </div>
 
-              <div className={styles.twoCol}>
-                <div className={styles.panel}>
-                  <div className={styles.panelHead}>
-                    <div>
-                      <h2 className={styles.panelTitle}>Top items issued</h2>
-                      <p className={styles.panelSub}>
-                        Per line — consolidated documents appear once per line.
-                      </p>
-                    </div>
+              <div className={styles.panel}>
+                <div className={styles.panelHead}>
+                  <div>
+                    <h2 className={styles.panelTitle}>Top items issued</h2>
+                    <p className={styles.panelSub}>
+                      Per line — consolidated documents appear once per line.
+                    </p>
                   </div>
-                  {quarter.topItems.length === 0 ? (
-                    <div className={styles.emptyBox}>
-                      <PackageSearch size={20} aria-hidden="true" />
-                      <p>No items issued in {quarter.year}.</p>
-                    </div>
-                  ) : (
-                    <div className={styles.breakdownSplit}>
-                      <div className={styles.tableWrap}>
-                        <table className={styles.table}>
-                          <thead>
-                            <tr>
-                              <th>Item</th>
-                              <th className={styles.num}>Lines</th>
-                              <th className={styles.num}>Qty</th>
-                              <th className={styles.num}>Amount</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {quarter.topItems.map((item) => (
-                              <tr key={item.name}>
-                                <td>
-                                  <span
-                                    className={styles.cellText}
-                                    title={item.name}
-                                  >
-                                    {item.name}
-                                  </span>
-                                </td>
-                                <td className={styles.num}>{item.lines}</td>
-                                <td className={styles.num}>{item.quantity}</td>
-                                <td className={styles.num}>
-                                  {formatPeso(item.amount)}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                      <BreakdownDonut
-                        rows={quarter.topItems.map((item) => ({
-                          name: item.name,
-                          value: item.quantity,
-                        }))}
-                        unit="qty"
-                      />
-                    </div>
-                  )}
                 </div>
+                {quarter.topItems.length === 0 ? (
+                  <div className={styles.emptyBox}>
+                    <PackageSearch size={20} aria-hidden="true" />
+                    <p>No items issued in {quarter.year}.</p>
+                  </div>
+                ) : (
+                  <div className={styles.breakdownSplit}>
+                    <div className={styles.tableWrap}>
+                      <table className={styles.table}>
+                        <thead>
+                          <tr>
+                            <th>Item</th>
+                            <th className={styles.num}>Lines</th>
+                            <th className={styles.num}>Qty</th>
+                            <th className={styles.num}>Amount</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {quarter.topItems.map((item) => (
+                            <tr key={item.name}>
+                              <td>
+                                <span
+                                  className={styles.cellText}
+                                  title={item.name}
+                                >
+                                  {item.name}
+                                </span>
+                              </td>
+                              <td className={styles.num}>{item.lines}</td>
+                              <td className={styles.num}>{item.quantity}</td>
+                              <td className={styles.num}>
+                                {formatPeso(item.amount)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <BreakdownDonut
+                      rows={quarter.topItems.map((item) => ({
+                        name: item.name,
+                        value: item.quantity,
+                      }))}
+                      unit="qty"
+                    />
+                  </div>
+                )}
+              </div>
 
-                <div className={styles.panel}>
-                  <div className={styles.panelHead}>
-                    <div>
-                      <h2 className={styles.panelTitle}>
-                        Issuance by employee
-                      </h2>
-                      <p className={styles.panelSub}>
-                        Who received accountability documents this year.
-                      </p>
-                    </div>
+              <div className={styles.panel}>
+                <div className={styles.panelHead}>
+                  <div>
+                    <h2 className={styles.panelTitle}>
+                      Issuance by employee
+                    </h2>
+                    <p className={styles.panelSub}>
+                      Who received accountability documents this year.
+                    </p>
                   </div>
-                  {quarter.byEmployee.length === 0 ? (
-                    <div className={styles.emptyBox}>
-                      <PackageSearch size={20} aria-hidden="true" />
-                      <p>No employees issued in {quarter.year}.</p>
-                    </div>
-                  ) : (
-                    <div className={styles.breakdownSplit}>
-                      <div className={styles.tableWrap}>
-                        <table className={styles.table}>
-                          <thead>
-                            <tr>
-                              <th>Employee</th>
-                              <th className={styles.num}>Docs</th>
-                              <th className={styles.num}>Qty</th>
-                              <th className={styles.num}>Amount</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {quarter.byEmployee.map((item) => (
-                              <tr key={item.name}>
-                                <td>
-                                  <span
-                                    className={styles.cellText}
-                                    title={item.name}
-                                  >
-                                    {item.name}
-                                  </span>
-                                </td>
-                                <td className={styles.num}>
-                                  {item.documents}
-                                </td>
-                                <td className={styles.num}>{item.quantity}</td>
-                                <td className={styles.num}>
-                                  {formatPeso(item.amount)}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                      <BreakdownDonut
-                        rows={quarter.byEmployee.map((item) => ({
-                          name: item.name,
-                          value: item.quantity,
-                        }))}
-                        unit="qty"
-                      />
-                    </div>
-                  )}
                 </div>
+                {quarter.byEmployee.length === 0 ? (
+                  <div className={styles.emptyBox}>
+                    <PackageSearch size={20} aria-hidden="true" />
+                    <p>No employees issued in {quarter.year}.</p>
+                  </div>
+                ) : (
+                  <div className={styles.breakdownSplit}>
+                    <div className={styles.tableWrap}>
+                      <table className={styles.table}>
+                        <thead>
+                          <tr>
+                            <th>Employee</th>
+                            <th className={styles.num}>Docs</th>
+                            <th className={styles.num}>Qty</th>
+                            <th className={styles.num}>Amount</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {quarter.byEmployee.map((item) => (
+                            <tr key={item.name}>
+                              <td>
+                                <span
+                                  className={styles.cellText}
+                                  title={item.name}
+                                >
+                                  {item.name}
+                                </span>
+                              </td>
+                              <td className={styles.num}>{item.documents}</td>
+                              <td className={styles.num}>{item.quantity}</td>
+                              <td className={styles.num}>
+                                {formatPeso(item.amount)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <BreakdownDonut
+                      rows={quarter.byEmployee.map((item) => ({
+                        name: item.name,
+                        value: item.quantity,
+                      }))}
+                      unit="qty"
+                    />
+                  </div>
+                )}
               </div>
 
               <div className={styles.panel}>
@@ -1555,7 +1551,7 @@ export function ReportsWorkspace({ portal }: { portal: Portal }) {
                   icon={<CircleCheck size={16} />}
                   label="Disposed"
                   value={disposalData.completed.toLocaleString('en-PH')}
-                  sub="Approved and retired"
+                  sub="Approved and disposed"
                   tone="ok"
                 />
                 <StatCard

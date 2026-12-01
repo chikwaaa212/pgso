@@ -69,6 +69,7 @@ npm run build
    - Verdicts are Passed or Return to Supplier only — Partial is retired. A short delivery stays pending until the balance arrives and can pass in full.
    - Stocking is automatic on a passed inspection; an AIR/IAR is **not** required and must never gate the ledger. The personnel `/personnel/stocks` ledger only shows rows sourced from a passed inspection.
    - `stocked_qty` is a high-water mark: re-processing the same inspection must not double-stock (`stock.ts`).
+   - The personnel `/personnel/stocks` ledger shows passed-inspection rows plus lines added directly from the Stocks page (`delivery_kind = 'manual'`); direct adds merge into an existing `(item_name, unit)` line instead of duplicating it.
    - Costs may be repaired later without changing quantities.
 
 2. **Issuance threshold**
@@ -95,7 +96,7 @@ npm run build
 - **Client TTLs:** `CACHE_TTL` in `constants.ts` (lists 30s, counts 60s, lookups 300s, ceiling 10m).
 - **Query keys:** build with `query-keys.ts`. Per-user queues must include role/userId; shared pools deliberately omit it.
 - **Invalidation:** every mutation must bust only the affected prefixes via `cache-invalidation.ts` (client map mirrors server namespaces). Never clear the whole cache. Report readers (`personnel:reports:*`, client keys `pgso:v2:*:reports-*`) are busted by delivery, inspection, asset, issuance, request, and repair writes.
-- **Reports:** report data is scoped and cached in `reporting-queries.ts` (60s). Add new report readers there — never query the DB directly from the Reports UI — and keep the XLSX builders in `report-excel.ts` reading the same query results as the page. The Super Admin dashboard's asset card uses `getAssetAvailabilityReport()` (registry status buckets: available / assigned / out of stock / maintenance / retired), not `getAssetConditionReport()`.
+- **Reports:** report data is scoped and cached in `reporting-queries.ts` (60s). Add new report readers there — never query the DB directly from the Reports UI — and keep the XLSX builders in `report-excel.ts` reading the same query results as the page. The Super Admin dashboard's asset card uses `getAssetAvailabilityReport()` (registry status buckets: available / assigned / out of stock / maintenance / disposed), not `getAssetConditionReport()`.
 - **Admin list attribution:** admin Deliveries show "Logged By" from `received_by`; admin Inspections show "Logged by" from the inspector profile (`inspector_id`, fallback `inspector_name`). Batch-resolve profile names once per list and only when `scope.isSuperAdmin`.
 - **Auth reads:** use memoized helpers in `personnel-scope.ts` (`getSessionIdentity`, `getCurrentUserId`, `getCachedProfileRow`) instead of repeated `auth.getUser()` calls.
 - **Role cache:** 60s. After role/status writes, call `bustRoleCache` and delete the Redis key `pgso:middleware-role:<userId>`.
@@ -135,6 +136,8 @@ npm run build
 | Recommendations: replenishment, replacement/disposal, idle, consumption | `src/lib/prescriptive/{types,config,replacement,idle,replenishment}.ts`, `src/lib/prescriptive-queries.ts`, `src/lib/prescriptive-actions.ts`, `src/components/recommendations/**`, `src/lib/ppmp/analytics/consumption.ts` |
 | QR scanning: tag recognition, scan actions, prefill dialogs | `src/lib/asset-tag.ts`, `src/lib/scan-actions.ts`, `src/lib/scan-actions-server.ts`, `src/components/QrScanner.tsx`, `src/hooks/use-scan-prefill.ts`, `src/components/personnel/{RepairCreateDialog,ScanTransferDialog}.tsx`, `src/app/api/public/assets/[id]/route.ts` |
 | PPMP parsing, analytics, planning | `src/lib/ppmp/**` |
+| System-data PPMP plan (no workbook): demand math, quarterly split, pricing, export, finalize | `src/lib/ppmp/system-plan/**`, `src/app/personnel/ppmp/{page.tsx,SystemPlanWorkspace.tsx}`, `src/app/super-admin/ppmp/page.tsx` |
+| PPMP procurement analysis (Pareto/Kraljic/consolidation/outliers/Q4/splitting) | `src/lib/ppmp/procurement/**` (engine; exercised by `src/lib/ppmp/system-plan/procurement.ts`) |
 | Data model | `prisma/schema.prisma`, `prisma/migrations/**` |
 | Tests | `src/__tests__/**` |
 | Plans, assessments, audits | `docs/plans/`, `docs/assessments/`, `docs/audits/` (index: `docs/README.md`) |

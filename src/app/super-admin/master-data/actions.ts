@@ -248,46 +248,24 @@ export async function createStockType(
   try {
     ;({ userId: actorId } = await requireSuperAdmin())
     const field = (key: string) => (((formData.get(key) as string) ?? '').trim())
-    const account_code = field('account_code') || null
-    const asset_type = field('asset_type') || null
-    const account_title = field('account_title') || null
-    const account_name = field('account_name') || null
-    // Stock headers mirror asset headers; the name stays the label used by
-    // deliveries, defaulting to the account title.
-    const name = field('name') || account_title
-    const description = field('description') || null
-    if (!account_code) throw new Error('Account code is required.')
-    if (!asset_type) throw new Error('Stock type is required.')
-    if (!name) throw new Error('Account title is required.')
-    if (name.length > 120) throw new Error('Stock header name must be 120 characters or fewer.')
+    const name = field('name') || field('account_title') || field('title')
+    if (!name) throw new Error('Stock title is required.')
+    if (name.length > 120) throw new Error('Stock title must be 120 characters or fewer.')
     const existing = await prisma.stockType.findFirst({
-      where: {
-        OR: [
-          { name: { equals: name, mode: 'insensitive' } },
-          ...(account_code ? [{ account_code }] : []),
-        ],
-      },
+      where: { name: { equals: name, mode: 'insensitive' } },
     })
     if (existing) {
       if (existing.deleted_at) {
         throw new Error(
-          `A deleted stock header with this ${existing.account_code === account_code ? 'account code' : 'name'} already exists — restore it from Deleted records instead.`
+          `A deleted stock title with this name already exists — restore it from Deleted records instead.`
         )
       }
-      throw new Error(
-        existing.account_code === account_code && existing.name.toLowerCase() !== name.toLowerCase()
-          ? `Account code "${account_code}" already exists.`
-          : `Stock header "${name}" already exists.`
-      )
+      throw new Error(`Stock title "${name}" already exists.`)
     }
     const row = await prisma.stockType.create({
       data: {
         name,
-        account_code,
-        asset_type,
-        account_title: account_title ?? name,
-        account_name,
-        description,
+        account_title: name,
         status: 'active',
         created_by: actorId,
       },
@@ -296,10 +274,10 @@ export async function createStockType(
       userId: actorId,
       action: 'master-data:create_stock_type',
       module: 'master-data',
-      details: { purpose: 'Create stock header', summary: `Added stock header "${name}"`, reference_id: row.id },
+      details: { purpose: 'Create stock title', summary: `Added stock title "${name}"`, reference_id: row.id },
     })
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : 'Failed to add stock header.' }
+    return { ok: false, error: e instanceof Error ? e.message : 'Failed to add stock title.' }
   }
   revalidate()
   return { ok: true }
@@ -313,7 +291,7 @@ export async function setStockTypeStatus(
   try {
     ;({ userId: actorId } = await requireSuperAdmin())
     const row = await prisma.stockType.findUnique({ where: { id } })
-    if (!row) throw new Error('Stock type not found.')
+    if (!row) throw new Error('Stock title not found.')
     if (status === 'inactive' && (await stockTypeUsage(row.name)) > 0) {
       throw new Error(`"${row.name}" is used by deliveries and cannot be deactivated.`)
     }
@@ -322,7 +300,7 @@ export async function setStockTypeStatus(
       userId: actorId,
       action: status === 'active' ? 'master-data:reactivate_stock_type' : 'master-data:deactivate_stock_type',
       module: 'master-data',
-      details: { purpose: 'Toggle stock type', summary: `${status} stock type "${row.name}"`, reference_id: id },
+      details: { purpose: 'Toggle stock title', summary: `${status} stock title "${row.name}"`, reference_id: id },
     })
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : 'Update failed.' }
@@ -999,7 +977,7 @@ export async function setStockTypeDeleted(
   try {
     ;({ userId: actorId } = await requireSuperAdmin())
     const row = await prisma.stockType.findUnique({ where: { id } })
-    if (!row) throw new Error('Stock header not found.')
+    if (!row) throw new Error('Stock title not found.')
     if (deleted && (await stockTypeUsage(row.name)) > 0) {
       throw new Error(`"${row.name}" is used by deliveries and cannot be deleted.`)
     }
@@ -1009,8 +987,8 @@ export async function setStockTypeDeleted(
       action: deleted ? 'master-data:delete_stock_type' : 'master-data:restore_stock_type',
       module: 'master-data',
       details: {
-        purpose: deleted ? 'Soft delete stock header' : 'Restore stock header',
-        summary: `${deleted ? 'Deleted' : 'Restored'} stock header "${row.name}"`,
+        purpose: deleted ? 'Soft delete stock title' : 'Restore stock title',
+        summary: `${deleted ? 'Deleted' : 'Restored'} stock title "${row.name}"`,
         reference_id: id,
       },
     })

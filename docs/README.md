@@ -23,6 +23,21 @@ For each objective it shows where to find it in the personnel, Super Admin, and
 employee portals, how the feature works, what to demonstrate, the supporting code,
 and the honest limits. Includes a role matrix and a ten-minute demo script.
 
+## `SECURITY-QA-GUIDE.md`
+
+Panel-ready security briefing. Covers authentication (Supabase Auth + email OTP + admin
+approval), the three roles and where each is enforced, ownership scoping, the public QR
+field allowlist, idempotency, audit logging, error hygiene, honest limitations, and a
+question-and-answer bank with an evidence table pointing at every guard in the code.
+
+## `PPMP-ANALYSIS-STUDENT-GUIDE.md`
+
+Plain-language walkthrough of the PPMP analysis for non-technical readers. Explains every
+method in everyday terms with worked examples — Pareto/ABC, Kraljic, consolidation, price
+outliers, Q4 bunching, contract splitting, forecast methods (average, trend, growth,
+issuance history), the budget-ceiling knapsack, the system-data demand formula, and
+historical risk scoring. Includes default thresholds, a full example, and panel Q&A.
+
 ## `DATABASE-DIAGRAM.md`
 
 Mermaid ER diagram of every Prisma model, the core delivery → inspection → AIR/IAR →
@@ -47,6 +62,7 @@ Implementation plans written before each feature push.
 | `OBJECTIVE-5-PRESCRIPTIVE-ANALYTICS-PLAN.md` | Recommendations (replenishment, replacement/disposal, idle assets, consumption) |
 | `OBJECTIVE-6-QR-SCANNING-PLAN.md` | Scan-to-action and prefill on both staff portals |
 | `STOCK-DELIVERY-MASTER-DATA-PLAN.md` | Stock labels on delivery forms/receipts + Stock types master data |
+| `PPMP-PROCUREMENT-ANALYSIS.md` | Multi-office PPMP procurement analysis (Pareto, Kraljic, consolidation, outliers, Q4, splitting, large lots, vague descriptions), configuration, exports, Phase 2 plan |
 
 ## `assessments/`
 

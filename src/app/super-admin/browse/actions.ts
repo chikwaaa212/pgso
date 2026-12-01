@@ -656,12 +656,13 @@ export async function getAdminDocumentsTabPage(
           return envelope(rows, r.total)
         }
         case 'par':
-        case 'ics': {
+        case 'ics':
+        case 'ris': {
           const r = await getIssuancesPage({
             page,
             pageSize,
             q,
-            docType: tab === 'par' ? 'PAR' : 'ICS',
+            docType: tab.toUpperCase(),
           })
           return envelope(await withIssuanceLoggers(r.rows), r.total)
         }
@@ -815,17 +816,19 @@ export async function browseIssuanceTotals(): Promise<{
   all: number
   par: number
   ics: number
+  ris: number
 }> {
-  const empty = { all: 0, par: 0, ics: 0 }
+  const empty = { all: 0, par: 0, ics: 0, ris: 0 }
   if (!(await allowed())) return empty
   try {
     const { getIssuancesPage } = await import('@/app/personnel/issuances/actions')
-    const [all, par, ics] = await Promise.all([
+    const [all, par, ics, ris] = await Promise.all([
       getIssuancesPage({ page: 1, pageSize: 1 }),
       getIssuancesPage({ page: 1, pageSize: 1, docType: 'PAR' }),
       getIssuancesPage({ page: 1, pageSize: 1, docType: 'ICS' }),
+      getIssuancesPage({ page: 1, pageSize: 1, docType: 'RIS' }),
     ])
-    return { all: all.total, par: par.total, ics: ics.total }
+    return { all: all.total, par: par.total, ics: ics.total, ris: ris.total }
   } catch (e) {
     console.error('[browseIssuanceTotals]', e)
     return empty

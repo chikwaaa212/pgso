@@ -1,12 +1,23 @@
 import ExcelJS from "exceljs";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 
 /**
- * Shared Appendix 62 AIR workbook builder.
- * Layout mirrors public/templates/AIR FORM (1).xls + AIR.jpg and the
- * web IAR page (src/app/personnel/inspections/[id]/iar).
+ * Official AIR (Acceptance and Inspection Report, Appendix 50) workbook.
  *
- * 4 columns: A = left label · B = left value · C = right label · D = right value.
- * Value cells use indent 1 (≈10px gap from their horizontal label).
+ * The printable sheet is the client's own ACCEPTANCE template — title, LGU /
+ * Fund bar, ruled header block, item grid, purpose line and the
+ * Acceptance/Inspection signature block all come from
+ * `public/templates/AIR.xlsx` (the client's ACCEPTANCE sheet).
+ * We only write values into the existing cells, so the XLSX/PDF preview matches
+ * the spreadsheet exactly (same approach as the PAR and ICS workbooks).
+ *
+ * 6 columns: A = Stock/Property No. · B = Description · C = Unit ·
+ * D = Quantity · E = Unit Cost · F = Total Cost.
+ *
+ * The template ships with three item rows (12-14). A delivery with more lines
+ * inserts extra rows before the Purpose row, copying the ruled item style, so
+ * a 20-item delivery prints 20 rows instead of being clipped.
  */
 
 export interface AirExcelItem {
@@ -14,6 +25,10 @@ export interface AirExcelItem {
   description: string;
   unit: string;
   qty: string | number;
+  /** Unit cost; numbers print right-aligned with 2 decimals. */
+  unitCost?: string | number;
+  /** Line total (unit cost × received qty). Recomputed when absent. */
+  totalCost?: string | number;
 }
 
 export interface AirExcelInput {
@@ -28,6 +43,8 @@ export interface AirExcelInput {
   invoiceNo: string;
   invoiceDate: string;
   items: AirExcelItem[];
+  /** Printed on the "Purpose:" line. */
+  purpose?: string;
   dateInspected: string;
   inspectorName: string;
   inspectionPassed: boolean;
@@ -37,238 +54,349 @@ export interface AirExcelInput {
   custodianName: string;
 }
 
-export const AIR_ITEM_ROWS = 12;
+/** Minimum ruled item rows kept even for a 1–2 line delivery. */
+export const AIR_ITEM_ROWS = 10;
 
-const THIN = { style: "thin" as const, color: { argb: "FF000000" } };
-const GRID = { top: THIN, left: THIN, bottom: THIN, right: THIN };
+const TEMPLATE_PATH = path.join(
+  process.cwd(),
+  "public",
+  "templates",
+  "AIR.xlsx"
+);
 
-const LABEL_FONT: Partial<ExcelJS.Font> = { name: "Arial", size: 11 };
-const VALUE_FONT: Partial<ExcelJS.Font> = {
-  name: "Arial",
-  size: 11,
-  bold: true,
+const FIRST_ITEM_ROW = 12;
+const TEMPLATE_ITEM_ROWS = 3;
+const PURPOSE_ROW = 15;
+const LAST_COL = 6;
+const LAST_COL_LETTER = "F";
+const MONEY_FMT = "#,##0.00";
+
+const BORDER_COLOR: Partial<ExcelJS.Color> = { argb: "FF000000" };
+const MEDIUM: Partial<ExcelJS.Border> = {
+  style: "medium",
+  color: BORDER_COLOR,
 };
+const THIN: Partial<ExcelJS.Border> = { style: "thin", color: BORDER_COLOR };
 
-function labelCell(cell: ExcelJS.Cell, text: string) {
-  cell.value = text;
-  cell.font = LABEL_FONT;
-  cell.alignment = { vertical: "middle", wrapText: true };
-  cell.border = GRID;
-}
-
-function valueCell(cell: ExcelJS.Cell, text: string | number) {
-  cell.value = text;
-  cell.font = VALUE_FONT;
-  // indent 1 ≈ 10px gap from the horizontal label (matches web form gap:10px)
-  cell.alignment = { vertical: "middle", wrapText: true, indent: 1 };
-  cell.border = GRID;
-}
-
-export function buildAirWorkbook(input: AirExcelInput): ExcelJS.Workbook {
-  const wb = new ExcelJS.Workbook();
-  wb.creator = "PGSO";
-  wb.title = "Inspection and Acceptance Report (Appendix 62)";
-
-  const ws = wb.addWorksheet("AIR", {
-    pageSetup: {
-      paperSize: 9, // A4
-      orientation: "portrait",
-      fitToPage: true,
-      fitToWidth: 1,
-      fitToHeight: 1,
-      horizontalCentered: true,
-    },
-  });
-  ws.pageSetup.margins = {
-    left: 0.4,
-    right: 0.4,
-    top: 0.4,
-    bottom: 0.4,
-    header: 0.2,
-    footer: 0.2,
+/** Item-row grid: medium edges, thin rules, exactly like the template. */
+function itemBorders(col: number) {
+  return {
+    left: col === 1 ? MEDIUM : THIN,
+    right: col === LAST_COL ? MEDIUM : THIN,
+    top: THIN,
+    bottom: THIN,
   };
-  ws.pageSetup.printArea = "A1:D27";
-  ws.columns = [
-    { width: 24 }, // A left label / stock no.
-    { width: 30 }, // B left value / description
-    { width: 20 }, // C right label / unit
-    { width: 20 }, // D right value / quantity
-  ];
+}
 
-  // ── Appendix + title ──
-  ws.mergeCells("A1:D1");
-  const app = ws.getCell("A1");
-  app.value = "Appendix 62";
-  app.font = { name: "Arial", size: 11, italic: true };
-  app.alignment = { horizontal: "right", vertical: "middle" };
+let templatePromise: Promise<Buffer> | null = null;
 
-  ws.mergeCells("A2:D2");
-  const title = ws.getCell("A2");
-  title.value = "INSPECTION AND ACCEPTANCE REPORT";
-  title.font = { name: "Arial", size: 14, bold: true };
-  title.alignment = { horizontal: "center", vertical: "middle" };
-  ws.getRow(2).height = 24;
+function loadTemplate(): Promise<Buffer> {
+  if (!templatePromise) {
+    templatePromise = readFile(TEMPLATE_PATH).catch((e) => {
+      // Do not cache a rejected promise — the next request may succeed.
+      templatePromise = null;
+      throw e;
+    });
+  }
+  return templatePromise;
+}
 
-  // ── Header rows ──
-  const headerRows: Array<[string, string, string, string]> = [
-    ["Entity Name :", input.entity, "Fund Cluster :", input.fundCluster],
-    ["Supplier :", input.supplier, "IAR No. :", input.iarNo],
-    ["PO No./Date :", input.poNoDate, "Date :", input.iarDate],
-    [
-      "Requisitioning Office/Dept. :",
-      input.department,
-      "Invoice No. :",
-      input.invoiceNo,
-    ],
-    ["Responsibility Center Code :", input.rcCode, "Date :", input.invoiceDate],
-  ];
-  headerRows.forEach(([ll, lv, rl, rv], i) => {
-    const r = 3 + i;
-    labelCell(ws.getCell(`A${r}`), ll);
-    valueCell(ws.getCell(`B${r}`), lv);
-    labelCell(ws.getCell(`C${r}`), rl);
-    valueCell(ws.getCell(`D${r}`), rv);
-    ws.getRow(r).height = 20;
-  });
+function val(v: string | null | undefined): string {
+  return v?.trim() ? v.trim() : "";
+}
 
-  // ── Items header ──
-  const heads: Array<[string, "center" | "left"]> = [
-    ["Stock / Property No.", "center"],
-    ["Description", "center"],
-    ["Unit", "center"],
-    ["Quantity", "center"],
-  ];
-  ["A", "B", "C", "D"].forEach((col, i) => {
-    const c = ws.getCell(`${col}8`);
-    c.value = heads[i][0];
-    c.font = { name: "Arial", size: 11, bold: true, italic: true };
-    c.alignment = {
-      horizontal: heads[i][1],
+function num(v: string | number | null | undefined): number | null {
+  if (v === null || v === undefined || v === "") return null;
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  const n = Number(v.replace(/,/g, "").trim());
+  return Number.isFinite(n) ? n : null;
+}
+
+function putValue(
+  ws: ExcelJS.Worksheet,
+  address: string,
+  value: string | number | null | undefined
+) {
+  const cell = ws.getCell(address);
+  cell.value =
+    value === null || value === undefined
+      ? null
+      : (value as ExcelJS.CellValue);
+  return cell;
+}
+
+/** Write text without letting long values spill into the next column. */
+function putText(
+  ws: ExcelJS.Worksheet,
+  address: string,
+  value: string,
+  opts: { shrink?: boolean } = {}
+) {
+  const cell = putValue(ws, address, value || null);
+  if (value && opts.shrink) {
+    cell.alignment = { ...cell.alignment, shrinkToFit: true, wrapText: false };
+  }
+  return cell;
+}
+
+function putMoney(
+  ws: ExcelJS.Worksheet,
+  address: string,
+  value: number | null
+) {
+  const cell = ws.getCell(address);
+  if (value === null) {
+    cell.value = null;
+    return cell;
+  }
+  cell.value = value;
+  cell.numFmt = MONEY_FMT;
+  return cell;
+}
+
+/**
+ * The shipped sheet keeps a few stray B:C / E:F merges inside the blank item
+ * lines (left over from the filled sample). Item values would land in merged
+ * cells, so drop those merges and repaint a consistent 6-column grid.
+ */
+function normalizeItemRow(ws: ExcelJS.Worksheet, row: number) {
+  for (const ref of [`B${row}:C${row}`, `E${row}:F${row}`]) {
+    if ((ws.model.merges ?? []).includes(ref)) ws.unMergeCells(ref);
+  }
+  for (let col = 1; col <= LAST_COL; col++) {
+    const cell = ws.getRow(row).getCell(col);
+    cell.border = itemBorders(col);
+    cell.alignment = {
       vertical: "middle",
       wrapText: true,
+      horizontal: col === 2 ? "left" : col === 5 || col === 6 ? "right" : "center",
     };
-    c.border = GRID;
+  }
+}
+
+/** Copy one finished item row's look onto an inserted row. */
+function copyItemRowStyle(
+  ws: ExcelJS.Worksheet,
+  sourceRow: number,
+  targetRow: number
+) {
+  const source = ws.getRow(sourceRow);
+  const target = ws.getRow(targetRow);
+  for (let col = 1; col <= LAST_COL; col++) {
+    const cell = source.getCell(col);
+    target.getCell(col).style = JSON.parse(
+      JSON.stringify(cell.style ?? {})
+    ) as Partial<ExcelJS.Style>;
+  }
+  target.height = source.height;
+}
+
+function rowOf(ref: string): number {
+  const m = ref.match(/^[A-Z]+(\d+)(?::[A-Z]+\d+)?$/);
+  return m ? Number(m[1]) : Number.NaN;
+}
+
+/** Deleted sample rows are merged and only reserved for the sample form. */
+
+/**
+ * Insert `count` blank rows at `at`, moving values, styles, heights and the
+ * merges below the insertion point down. ExcelJS shifts merges itself but
+ * leaves the anchors stale, so rebuild them from the saved ranges.
+ */
+function insertRows(ws: ExcelJS.Worksheet, at: number, count: number) {
+  if (count <= 0) return;
+  const shifted = (ws.model.merges ?? []).filter((ref) => rowOf(ref) >= at);
+  for (const ref of shifted) ws.unMergeCells(ref);
+  ws.spliceRows(at, 0, ...Array.from({ length: count }, () => []));
+  for (const ref of shifted) {
+    ws.mergeCells(
+      ref.replace(/([A-Z]+)(\d+)/g, (_, col: string, row: string) => {
+        return `${col}${Number(row) + count}`;
+      })
+    );
+  }
+}
+
+function wrappedLines(value: string, perLine: number): number {
+  if (!value) return 1;
+  return value
+    .split(/\r?\n/)
+    .reduce(
+      (total, part) => total + Math.max(1, Math.ceil(part.length / perLine)),
+      0
+    );
+}
+
+/** The template date cells carry underscores; replace, never append. */
+function dateLine(label: string, value: string) {
+  return `${label} ${value || "________________________"}`;
+}
+
+export async function buildAirWorkbook(
+  input: AirExcelInput
+): Promise<ExcelJS.Workbook> {
+  const wb = new ExcelJS.Workbook();
+  const template = await loadTemplate();
+  await wb.xlsx.load(template as never);
+  const ws = wb.getWorksheet("ACCEPTANCE ") ?? wb.worksheets[0];
+  if (!ws) throw new Error("AIR template is missing its worksheet.");
+
+  const items = input.items.filter(Boolean);
+  const totalRows = Math.max(AIR_ITEM_ROWS, items.length);
+  const extraRows = Math.max(0, totalRows - TEMPLATE_ITEM_ROWS);
+
+  // Drop the sample's stray item merges before shifting anything, then make
+  // room for deliveries with more than three lines.
+  for (let i = 0; i < TEMPLATE_ITEM_ROWS; i++) {
+    normalizeItemRow(ws, FIRST_ITEM_ROW + i);
+  }
+  if (extraRows > 0) insertRows(ws, PURPOSE_ROW, extraRows);
+
+  // ── Header ────────────────────────────────────────────────────────────
+  putText(ws, "A4", `LGU : ${val(input.entity) || "PROVINCE OF DAVAO ORIENTAL"}`, {
+    shrink: true,
   });
-  ws.getRow(8).height = 30;
+  putText(ws, "D4", `Fund  : ${val(input.fundCluster)}`, { shrink: true });
+  putText(ws, "B6", val(input.supplier), { shrink: true });
+  putText(ws, "E6", val(input.iarNo), { shrink: true });
+  putText(ws, "B7", val(input.poNoDate), { shrink: true });
+  putText(ws, "E7", val(input.iarDate), { shrink: true });
+  putText(
+    ws,
+    "A8",
+    ` Requisitioning Office/Dept. : ${val(input.department) || "PGSO"}`,
+    { shrink: true }
+  );
+  putText(ws, "E8", val(input.invoiceNo), { shrink: true });
+  putText(ws, "E9", val(input.invoiceDate), { shrink: true });
 
-  // ── Item rows (pad to 12 for the ruled handwriting look) ──
-  for (let i = 0; i < AIR_ITEM_ROWS; i++) {
-    const r = 9 + i;
-    const item = input.items[i];
-    const vals: Array<string | number> = item
-      ? [item.stockNo, item.description, item.unit, item.qty]
-      : ["", "", "", ""];
-    const aligns = ["center", "left", "center", "center"] as const;
-    ["A", "B", "C", "D"].forEach((col, j) => {
-      const c = ws.getCell(`${col}${r}`);
-      c.value = vals[j];
-      c.font = LABEL_FONT;
-      c.alignment = {
-        horizontal: aligns[j],
-        vertical: "middle",
-        wrapText: true,
-      };
-      c.border = GRID;
-    });
-    ws.getRow(r).height = 20;
+  // ── Item lines ────────────────────────────────────────────────────────
+  const lastItemRow = FIRST_ITEM_ROW + totalRows - 1;
+  for (let i = 0; i < totalRows; i++) {
+    const r = FIRST_ITEM_ROW + i;
+    const row = ws.getRow(r);
+    if (r > FIRST_ITEM_ROW + TEMPLATE_ITEM_ROWS - 1) {
+      copyItemRowStyle(ws, FIRST_ITEM_ROW, r);
+    }
+    row.hidden = false;
+
+    const item = items[i];
+    if (!item) {
+      for (let col = 1; col <= LAST_COL; col++) row.getCell(col).value = null;
+      row.height = 26;
+      continue;
+    }
+
+    putText(ws, `A${r}`, val(item.stockNo), { shrink: true });
+    putText(ws, `B${r}`, val(item.description));
+    putText(ws, `C${r}`, val(item.unit), { shrink: true });
+    putValue(ws, `D${r}`, item.qty);
+
+    const unitCost = num(item.unitCost);
+    const qty = num(item.qty);
+    putMoney(ws, `E${r}`, unitCost);
+    const total = num(item.totalCost) ??
+      (unitCost !== null && qty !== null ? unitCost * qty : null);
+    const totalCell = ws.getCell(`F${r}`);
+    if (total !== null) {
+      totalCell.value = {
+        formula: `SUM(E${r}*D${r})`,
+        result: total,
+      } as ExcelJS.CellValue;
+      totalCell.numFmt = MONEY_FMT;
+    } else {
+      totalCell.value = null;
+    }
+
+    const lines = wrappedLines(val(item.description), 46);
+    row.height = Math.max(26, lines * 13 + 6);
+    if (r === lastItemRow) {
+      for (let col = 1; col <= LAST_COL; col++) {
+        const cell = row.getCell(col);
+        cell.border = { ...cell.border, bottom: MEDIUM };
+      }
+    }
   }
 
-  // ── Inspection / Acceptance titles ──
-  ws.mergeCells("A21:B21");
-  ws.mergeCells("C21:D21");
-  for (const addr of ["A21", "C21"]) {
-    const c = ws.getCell(addr);
-    c.value = addr === "A21" ? "INSPECTION" : "ACCEPTANCE";
-    c.font = { name: "Arial", size: 11, bold: true, italic: true };
-    c.alignment = { horizontal: "center", vertical: "middle" };
-    c.border = GRID;
+  // ── Purpose + footer (shifted with the item rows) ─────────────────────
+  const at = (address: string) =>
+    extraRows === 0
+      ? address
+      : address.replace(/([A-Z]+)(\d+)/g, (_, col: string, row: string) => {
+          return `${col}${Number(row) + extraRows}`;
+        });
+
+  putText(ws, at("A15"), `Purpose: ${val(input.purpose)}`.trim(), {
+    shrink: true,
+  });
+
+  putText(ws, at("A18"), dateLine("Date Received :", val(input.dateReceived)), {
+    shrink: true,
+  });
+  putText(
+    ws,
+    at("C18"),
+    dateLine("Date Inspected :", val(input.dateInspected)),
+    { shrink: true }
+  );
+
+  putText(ws, at("A20"), `${input.complete ? "☑" : "☐"}  Complete`, {
+    shrink: true,
+  });
+  putText(
+    ws,
+    at("A22"),
+    `${input.partial ? "☑" : "☐"}  Partial (pls. specify)`,
+    { shrink: true }
+  );
+
+  // Keep the ruled signature lines when no name is recorded (never print the
+  // template's sample custodian).
+  putText(
+    ws,
+    at("A25"),
+    val(input.custodianName) || "____________________________________________",
+    { shrink: true }
+  );
+  putText(
+    ws,
+    at("C25"),
+    val(input.inspectorName) || "___________________________________",
+    { shrink: true }
+  );
+  if (input.inspectionPassed) {
+    const cell = ws.getCell(at("C20"));
+    cell.value = `☑  Inspected, verified and found in order as to quantity and specifications`;
+  } else {
+    // Returned to supplier — the box must stay unchecked (the template has no
+    // box glyph, so draw an explicit empty one).
+    putText(
+      ws,
+      at("C20"),
+      "☐  Inspected, verified and found in order as to quantity and specifications",
+      { shrink: true }
+    );
   }
-  // borders for the merged ranges
-  for (const addr of ["B21", "D21"]) {
-    ws.getCell(addr).border = GRID;
-  }
-  ws.getRow(21).height = 20;
 
-  // ── Dates ──
-  labelCell(ws.getCell("A22"), "Date Inspected :");
-  valueCell(ws.getCell("B22"), input.dateInspected);
-  labelCell(ws.getCell("C22"), "Date Received :");
-  valueCell(ws.getCell("D22"), input.dateReceived);
-  ws.getRow(22).height = 20;
-
-  // ── Checkboxes (from the saved inspection record) ──
-  ws.mergeCells("A23:B23");
-  const insp = ws.getCell("A23");
-  insp.value = `${input.inspectionPassed ? "☑" : "☐"}  Inspected, verified and found in order as to quantity and specifications`;
-  insp.font = LABEL_FONT;
-  insp.alignment = { vertical: "middle", wrapText: true };
-  insp.border = GRID;
-  ws.getCell("B23").border = GRID;
-
-  ws.mergeCells("C23:D23");
-  const comp = ws.getCell("C23");
-  comp.value = `${input.complete ? "☑" : "☐"}  Complete`;
-  comp.font = LABEL_FONT;
-  comp.alignment = { vertical: "middle", wrapText: true };
-  comp.border = GRID;
-  ws.getCell("D23").border = GRID;
-  ws.getRow(23).height = 32;
-
-  ws.mergeCells("A24:B24");
-  ws.getCell("A24").border = GRID;
-  ws.getCell("B24").border = GRID;
-  ws.mergeCells("C24:D24");
-  const part = ws.getCell("C24");
-  part.value = `${input.partial ? "☑" : "☐"}  Partial (pls. specify quantity)`;
-  part.font = LABEL_FONT;
-  part.alignment = { vertical: "middle", wrapText: true };
-  part.border = GRID;
-  ws.getCell("D24").border = GRID;
-  ws.getRow(24).height = 20;
-
-  // ── Spacer ──
-  ws.getRow(25).height = 8;
-
-  // ── Signatures (names come from the saved record) ──
-  ws.mergeCells("A26:B26");
-  const sigL = ws.getCell("A26");
-  sigL.value = input.inspectorName;
-  sigL.font = VALUE_FONT;
-  sigL.alignment = { horizontal: "center", vertical: "middle" };
-  sigL.border = { ...GRID, bottom: THIN };
-  ws.getCell("B26").border = { ...GRID, bottom: THIN };
-
-  ws.mergeCells("C26:D26");
-  const sigR = ws.getCell("C26");
-  sigR.value = input.custodianName;
-  sigR.font = VALUE_FONT;
-  sigR.alignment = { horizontal: "center", vertical: "middle" };
-  sigR.border = { ...GRID, bottom: THIN };
-  ws.getCell("D26").border = { ...GRID, bottom: THIN };
-  ws.getRow(26).height = 20;
-
-  ws.mergeCells("A27:B27");
-  const labL = ws.getCell("A27");
-  labL.value = "Inspection Officer/Inspection Committee";
-  labL.font = { name: "Arial", size: 10 };
-  labL.alignment = { horizontal: "center", vertical: "middle" };
-
-  ws.mergeCells("C27:D27");
-  const labR = ws.getCell("C27");
-  labR.value = "Supply and/or Property Custodian";
-  labR.font = { name: "Arial", size: 10 };
-  labR.alignment = { horizontal: "center", vertical: "middle" };
-  ws.getRow(27).height = 16;
+  // ── Print setup ──────────────────────────────────────────────────────
+  const lastRow = 26 + extraRows;
+  ws.pageSetup.printArea = `A1:${LAST_COL_LETTER}${lastRow}`;
+  ws.pageSetup.paperSize = 9; // A4
+  ws.pageSetup.orientation = "portrait";
+  ws.pageSetup.fitToPage = true;
+  ws.pageSetup.fitToWidth = 1;
+  ws.pageSetup.fitToHeight = 0;
+  ws.pageSetup.horizontalCentered = true;
+  ws.pageSetup.showGridLines = false;
+  ws.pageSetup.printTitlesRow = "11:11";
 
   return wb;
 }
 
-export async function buildAirBuffer(
-  input: AirExcelInput
-): Promise<Buffer> {
-  const wb = buildAirWorkbook(input);
+export async function buildAirBuffer(input: AirExcelInput): Promise<Buffer> {
+  const wb = await buildAirWorkbook(input);
   const buf = await wb.xlsx.writeBuffer();
-  return Buffer.from(buf);
+  return Buffer.from(buf as ArrayBuffer);
 }
 
 export const BLANK_AIR_INPUT: AirExcelInput = {
@@ -283,6 +411,7 @@ export const BLANK_AIR_INPUT: AirExcelInput = {
   invoiceNo: "",
   invoiceDate: "",
   items: [],
+  purpose: "",
   dateInspected: "",
   inspectorName: "",
   inspectionPassed: false,

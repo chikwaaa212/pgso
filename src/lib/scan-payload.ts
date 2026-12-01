@@ -5,7 +5,7 @@ import type { AssetHistory } from "@/app/personnel/assets/actions";
  * Every QR payload the system can produce.
  *
  * Keep this parser as the single decoder for the scanner UI:
- * - `PGSO-REQUEST` — completed request records (`getCompletedRequestQr`)
+ * - `PGSO-REQUEST` — request records, any status (`getCompletedRequestQr`)
  * - `PGSO-ISSUE`   — issued PAR/ICS lines (`qrPayloadFor`)
  * - asset tags     — `/personnel/assets/{id}` URLs (or `PGSO-ASSET` JSON)
  * - anything else  — shown as raw text so a scan never dead-ends

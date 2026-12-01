@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
+import { Plus, Trash2 } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -8,7 +9,8 @@ import { useToast } from "@/components/ui/toaster";
 import { CLIENT_CACHE_KEYS, bustClientCache } from "@/lib/client-cache";
 import { resourcePrefix } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
-import { logDelivery, updateDelivery, getDeliveryFormOptions, getPersonnelRecipients, generateAccountCode, type DeliveryFormOptions, type DeliveryDetails, type PersonnelRecipient } from "./actions";
+import { randomAccountCode } from "@/lib/account-code";
+import { logDelivery, updateDelivery, getDeliveryFormOptions, getPersonnelRecipients, type DeliveryFormOptions, type DeliveryDetails, type PersonnelRecipient } from "./actions";
 import {
   addPendingDelivery,
   confirmPendingDelivery,
@@ -23,7 +25,8 @@ interface Step1Data {
   deliveryKind: string;
   assetType: string;
   stockType: string;
-  accountCode: string;
+  /** Header account code kept for the delivery receipt preview. */
+  accountCode?: string;
   accountTitle: string;
 }
 
@@ -37,7 +40,9 @@ interface Step2Data {
 
 interface ItemRow {
   id: string;
+  code: string;
   description: string;
+  itemDescription: string;
   units: string;
   quantity: string;
   unitCost: string;
@@ -85,17 +90,6 @@ function formatArrivalDate(date: Date | undefined): string {
     month: "long",
     day: "numeric",
   });
-}
-
-/** System-generated PO reference: PGSO-XXXX-XXXX (no personnel input). */
-function makePoReference(): string {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const block = () =>
-    Array.from(
-      { length: 4 },
-      () => chars[Math.floor(Math.random() * chars.length)]
-    ).join("");
-  return `PGSO-${block()}-${block()}`;
 }
 
 function StepperNav({ currentStep, deliveryKind }: { currentStep: number; deliveryKind: string }) {
@@ -146,14 +140,13 @@ export function useLogDeliveryDraft() {
     deliveryKind: "",
     assetType: "",
     stockType: "",
-    accountCode: "",
     accountTitle: "",
   });
   const [step2, setStep2] = useState<Step2Data>(() => ({
     dateSupplied: undefined,
     expectedArrival: new Date(),
     supplierName: "",
-    poReference: makePoReference(),
+    poReference: "",
     deliveryStatus: "Arrival",
   }));
   const [recipient, setRecipient] = useState<RecipientData>({
@@ -163,12 +156,12 @@ export function useLogDeliveryDraft() {
   const [step3, setStep3] = useState<Step3Data>({ items: [] });
 
   const reset = () => {
-    setStep1({ deliveryKind: "", assetType: "", stockType: "", accountCode: "", accountTitle: "" });
+    setStep1({ deliveryKind: "", assetType: "", stockType: "", accountTitle: "" });
     setStep2({
       dateSupplied: undefined,
       expectedArrival: new Date(),
       supplierName: "",
-      poReference: makePoReference(),
+      poReference: "",
       deliveryStatus: "Arrival",
     });
     setRecipient({ recipientRole: "", recipientName: "" });
@@ -205,7 +198,6 @@ export function hydrateDeliveryDraft(
     deliveryKind: delivery.delivery_kind ?? "",
     assetType: delivery.asset_type ?? "",
     stockType: delivery.stock_type ?? "",
-    accountCode: delivery.account_code ?? "",
     accountTitle: delivery.account_title ?? "",
   });
   draft.setStep2({
@@ -222,7 +214,9 @@ export function hydrateDeliveryDraft(
   draft.setStep3({
     items: delivery.items.map((item) => ({
       id: item.id,
+      code: item.item_code ?? "",
       description: item.item_name,
+      itemDescription: item.item_description ?? "",
       units: item.unit ?? "",
       quantity: String(item.quantity),
       unitCost: item.unit_cost != null ? String(item.unit_cost) : "",
@@ -273,8 +267,9 @@ export function LogDeliveryMockForm({
     accountTitleTypes: {},
   });
   const [recipients, setRecipients] = useState<PersonnelRecipient[]>([]);
+  const { toast } = useToast();
 
-  /** Switching kinds clears the detail fields and allocates that kind's code. */
+  /** Switching kinds clears the detail fields and re-codes any item lines. */
   const handleDeliveryKindChange = (value: string) => {
     setStep1((prev) =>
       prev.deliveryKind === value
@@ -283,37 +278,18 @@ export function LogDeliveryMockForm({
             deliveryKind: value,
             assetType: "",
             stockType: "",
-            accountCode: "",
             accountTitle: "",
           }
     );
-    // Edits keep their stored system code — never re-allocate on an edit.
-    if (editDeliveryId) return;
-    void previewAccountCode(value);
+    if (value && step3.items.length > 0) void regenerateItemCodes(value);
   };
 
-  /**
-   * Account codes are system-owned: AST-xxx-xx-xx for assets, STK-xxx-xx-xx
-   * for stocks. The form shows the next code and refuses typed input; the
-   * server allocates the authority value again on save.
-   */
-  const [generatingCode, setGeneratingCode] = useState(false);
-  // Only the latest request may write the code, so quickly toggling kinds
-  // never leaves a stale (previous kind's) code behind.
-  const codeRequestRef = useRef(0);
-  const previewAccountCode = async (kind: string) => {
-    const requestId = ++codeRequestRef.current;
-    setGeneratingCode(true);
-    const res = await generateAccountCode(kind === "stock" ? "stock" : "asset").catch(
-      () => ({ error: "Could not reach the server — try again." })
-    );
-    if (requestId !== codeRequestRef.current) return;
-    setGeneratingCode(false);
-    if ("error" in res) {
-      toast({ title: "Could not generate a code", description: res.error, variant: "error" });
-      return;
-    }
-    setStep1((prev) => ({ ...prev, accountCode: res.code }));
+  /** Re-code item lines instantly when the kind (AST vs STK) changes. */
+  const regenerateItemCodes = (kindValue: string) => {
+    const kind = kindValue === "stock" ? "stock" : "asset";
+    setStep3((prev) => ({
+      items: prev.items.map((item) => ({ ...item, code: randomAccountCode(kind) })),
+    }));
   };
 
   const assetTypesForTitle = (title: string): string[] => {
@@ -346,42 +322,14 @@ export function LogDeliveryMockForm({
     }));
   };
 
-  /** Choosing an asset type narrows the catalog row shown on the receipt. */
-  const handleAssetTypeChange = (value: string) => {
-    setStep1((prev) => ({
-      ...prev,
-      assetType: value,
-    }));
-  };
-
   /**
-   * Stocks: title + type come from one Master Data stock header. Picking a
-   * title fills the header's title/type; the code is system-generated.
+   * Stocks: the title comes from one Master Data stock header. Its type is
+   * carried internally for receipts and reports, so no separate input.
    */
-  const handleStockTypeChange = (value: string) => {
-    setStep1((prev) => {
-      const titleMatches = formOptions.stockHeaders.some(
-        (h) =>
-          h.title.trim().toUpperCase() === prev.accountTitle.trim().toUpperCase() &&
-          h.type.trim().toLowerCase() === value.trim().toLowerCase()
-      );
-      return titleMatches
-        ? { ...prev, stockType: value }
-        : { ...prev, stockType: value, accountTitle: "" };
-    });
-  };
-
   const handleStockTitleChange = (title: string) => {
-    const header =
-      formOptions.stockHeaders.find(
-        (h) =>
-          h.title.trim().toUpperCase() === title.trim().toUpperCase() &&
-          (!step1.stockType ||
-            h.type.trim().toLowerCase() === step1.stockType.trim().toLowerCase())
-      ) ??
-      formOptions.stockHeaders.find(
-        (h) => h.title.trim().toUpperCase() === title.trim().toUpperCase()
-      );
+    const header = formOptions.stockHeaders.find(
+      (h) => h.title.trim().toUpperCase() === title.trim().toUpperCase()
+    );
     if (!header) return;
     setStep1((prev) => ({
       ...prev,
@@ -409,10 +357,19 @@ export function LogDeliveryMockForm({
   };
 
   const addItem = () => {
+    const kind = step1.deliveryKind === "stock" ? "stock" : "asset";
     setStep3((prev) => ({
       items: [
         ...prev.items,
-        { id: crypto.randomUUID(), description: "", units: "", quantity: "1", unitCost: "" },
+        {
+          id: crypto.randomUUID(),
+          code: randomAccountCode(kind),
+          description: "",
+          itemDescription: "",
+          units: "",
+          quantity: "1",
+          unitCost: "",
+        },
       ],
     }));
   };
@@ -425,8 +382,6 @@ export function LogDeliveryMockForm({
     reset();
   };
 
-  const { toast } = useToast();
-
   const [idempotencyKey] = useState(() => crypto.randomUUID());
   const master = useMasterData();
   const unitOptions = master.loaded && master.units.length > 0 ? master.units : FALLBACK_UNITS;
@@ -436,41 +391,28 @@ export function LogDeliveryMockForm({
     void getPersonnelRecipients().then(setRecipients);
   }, []);
 
-  // Account codes are system-owned (AST/STK); the picker below shows the
-  // selected title's asset types only.
+  // The form derives the asset type from the chosen account title.
   const selectedTitleTypes = assetTypesForTitle(step1.accountTitle);
   const isStockKind = step1.deliveryKind === "stock";
   const isAssetKind = step1.deliveryKind === "asset";
-  const stockTypeOptions = [
-    ...new Set(formOptions.stockHeaders.map((h) => h.type).filter(Boolean)),
-  ].sort((a, b) => a.localeCompare(b));
-  const stockHeadersForType = step1.stockType
-    ? formOptions.stockHeaders.filter(
-        (h) => h.type.trim().toLowerCase() === step1.stockType.trim().toLowerCase()
-      )
-    : formOptions.stockHeaders;
   const stockTitleOptions = [
-    ...new Map(stockHeadersForType.map((h) => [h.title.toUpperCase(), h])).values(),
+    ...new Map(formOptions.stockHeaders.map((h) => [h.title.toUpperCase(), h])).values(),
   ].sort((a, b) => a.title.localeCompare(b.title));
   const selectedStockHeader = formOptions.stockHeaders.find(
-    (h) =>
-      h.title.trim().toUpperCase() === step1.accountTitle.trim().toUpperCase() &&
-      h.type.trim().toLowerCase() === step1.stockType.trim().toLowerCase()
+    (h) => h.title.trim().toUpperCase() === step1.accountTitle.trim().toUpperCase()
   );
   const isStep1Valid =
     (isStockKind || isAssetKind) &&
     (isStockKind
-      ? step1.accountCode.trim().length >= 2 && !!selectedStockHeader
-      : step1.accountCode.trim().length >= 2 &&
-        formOptions.accountTitles.some(
+      ? !!selectedStockHeader
+      : formOptions.accountTitles.some(
           (t) => t.toUpperCase() === step1.accountTitle.trim().toUpperCase()
         ) &&
         selectedTitleTypes.some(
           (t) => t.toLowerCase() === step1.assetType.trim().toLowerCase()
         ));
-  // Every logged delivery is an arrival: the arrival date is set to today, so
-  // there is no target date to pick. The PO reference is system-generated, so
-  // it never blocks the step either.
+  // Every logged delivery is an arrival: the arrival date is set to today.
+  // The PO reference is typed from the supplier's documents.
   const isStep2Valid = !!step2.supplierName && !!step2.poReference;
   const isRecipientValid = !!recipient.recipientName;
   const isStep3Valid = step3.items.length > 0;
@@ -708,58 +650,8 @@ export function LogDeliveryMockForm({
                   ))}
                 </SelectContent>
               </Select>
-            </div>
-            <div>
-              <Label htmlFor="stock-type" className="mb-1 block text-sm font-medium">
-                Stock Type{" "}
-                <span className="font-normal text-navy-500">(from Master Data)</span>
-              </Label>
-              <Select value={step1.stockType} onValueChange={handleStockTypeChange}>
-                <SelectTrigger id="stock-type" className="w-full">
-                  <SelectValue placeholder="Select stock type" />
-                </SelectTrigger>
-                <SelectContent>
-                  {stockTypeOptions.map((t) => (
-                    <SelectItem key={t} value={t}>
-                      {t}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {selectedStockHeader ? (
-                <p className="mt-1 text-xs text-navy-500">
-                  Stock header matched: {selectedStockHeader.title} (
-                  {selectedStockHeader.type}).
-                </p>
-              ) : step1.accountTitle || step1.stockType ? (
-                <p className="mt-1 text-xs font-medium text-amber-600">
-                  Pick a stock title and stock type that belong to the same stock
-                  header.
-                </p>
-              ) : (
-                <p className="mt-1 text-xs text-navy-500">
-                  Stock title and stock type come from Super Admin → Master Data →
-                  Stock headers.
-                </p>
-              )}
-            </div>
-            <div>
-              <Label htmlFor="stock-code" className="mb-1 block text-sm font-medium">
-                Stock Code{" "}
-                <span className="font-normal text-navy-500">
-                  (system-generated)
-                </span>
-              </Label>
-              <Input
-                id="stock-code"
-                value={generatingCode ? "Generating…" : step1.accountCode}
-                readOnly
-                placeholder="Choose Stocks above to generate a code"
-                className="bg-navy-50"
-              />
               <p className="mt-1 text-xs text-navy-500">
-                Generated automatically in the STK-xxx-xx-xx format — no typing or
-                Generate button needed.
+                Stock titles come from Super Admin → Master Data → Stock titles.
               </p>
             </div>
             {formOptions.stockHeaders.length === 0 && (
@@ -790,59 +682,6 @@ export function LogDeliveryMockForm({
                   ))}
                 </SelectContent>
               </Select>
-            </div>
-            <div>
-              <Label htmlFor="asset-type" className="mb-1 block text-sm font-medium">
-                Asset Type{" "}
-                <span className="font-normal text-navy-500">(auto-filled from account title)</span>
-              </Label>
-              {selectedTitleTypes.length > 1 ? (
-                <Select value={step1.assetType} onValueChange={handleAssetTypeChange}>
-                  <SelectTrigger id="asset-type" className="w-full">
-                    <SelectValue placeholder="Select asset type" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {selectedTitleTypes.map((t) => (
-                      <SelectItem key={t} value={t}>
-                        {t}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              ) : (
-                <Input
-                  id="asset-type"
-                  value={step1.assetType}
-                  readOnly
-                  placeholder="Select an account title first"
-                  className="bg-navy-50"
-                />
-              )}
-              {selectedTitleTypes.length > 1 && (
-                <p className="mt-1 text-xs text-navy-500">
-                  This title is linked to more than one asset type — pick the one for
-                  this delivery.
-                </p>
-              )}
-            </div>
-            <div>
-              <Label htmlFor="account-code" className="mb-1 block text-sm font-medium">
-                Account Code{" "}
-                <span className="font-normal text-navy-500">
-                  (system-generated)
-                </span>
-              </Label>
-              <Input
-                id="account-code"
-                value={generatingCode ? "Generating…" : step1.accountCode}
-                readOnly
-                placeholder="Choose Assets above to generate a code"
-                className="bg-navy-50"
-              />
-              <p className="mt-1 text-xs text-navy-500">
-                Generated automatically in the AST-xxx-xx-xx format — no typing or
-                Generate button needed.
-              </p>
             </div>
             {catalogEmpty && (
               <p className="text-xs font-medium text-red-600">
@@ -905,11 +744,11 @@ export function LogDeliveryMockForm({
         <Input
           id="po-reference"
           value={step2.poReference}
-          readOnly
-          className="bg-navy-50 font-mono"
+          onChange={(e) => handleStep2Change("poReference", e.target.value)}
+          placeholder="e.g. PO-2026-0001"
         />
         <p className="mt-1 text-xs text-navy-500">
-          System-generated — no input needed.
+          Type the purchase order reference from the supplier&apos;s documents.
         </p>
       </div>
     </div>
@@ -953,121 +792,172 @@ export function LogDeliveryMockForm({
 
   const renderStep3 = () => (
     <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <p className="text-sm font-semibold text-navy-800">Items delivered</p>
+          <p className="text-xs text-navy-500">
+            Each item gets its own generated account code.
+          </p>
+        </div>
+        <span className="rounded-full border border-navy-200 bg-navy-50 px-2.5 py-1 text-[11px] font-medium text-navy-600">
+          {step3.items.length} {step3.items.length === 1 ? "item" : "items"}
+        </span>
+      </div>
       {step3.items.length === 0 ? (
-        <p className="text-sm text-navy-500">
-          No items added. Click &ldquo;Add item&rdquo; to get started.
-        </p>
+        <div className="rounded-lg border border-dashed border-navy-300 bg-navy-50/50 px-4 py-8 text-center">
+          <p className="text-sm font-medium text-navy-700">No items added yet</p>
+          <p className="mt-0.5 text-xs text-navy-500">
+            Add the first item to start this delivery.
+          </p>
+        </div>
       ) : (
         <div className="space-y-3">
-          {step3.items.map((item) => (
-            <div key={item.id} className="flex items-end gap-2">
-              <div className="flex-1">
-                <Label
-                  htmlFor={`item-name-${item.id}`}
-                  className="mb-1 block text-sm font-medium"
+          {step3.items.map((item, index) => (
+            <div
+              key={item.id}
+              className="overflow-hidden rounded-lg border border-navy-200 bg-white shadow-sm"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-navy-100 bg-navy-50/70 px-4 py-2.5">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-yellow-500 text-[11px] font-bold text-navy-900">
+                    {index + 1}
+                  </span>
+                  <span className="text-xs font-semibold text-navy-700">
+                    Item {index + 1}
+                  </span>
+                  <span className="max-w-[12rem] truncate rounded-full border border-navy-200 bg-white px-2 py-0.5 font-mono text-[10px] tracking-wide text-navy-500">
+                    {item.code || "Code pending"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => removeItem(item.id)}
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-navy-500 transition-colors hover:bg-red-50 hover:text-red-600"
+                  aria-label={`Remove item ${index + 1}`}
                 >
-                  Item Name
-                </Label>
-                <Input
-                  id={`item-name-${item.id}`}
-                  value={item.description}
-                  onChange={(e) =>
-                    handleItemChange(item.id, "description", e.target.value)
-                  }
-                  placeholder="Item name"
-                />
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Remove
+                </button>
               </div>
-              <div className="w-20">
-                <Label
-                  htmlFor={`item-qty-${item.id}`}
-                  className="mb-1 block text-sm font-medium"
-                >
-                  Qty.
-                </Label>
-                <Input
-                  id={`item-qty-${item.id}`}
-                  type="number"
-                  min="1"
-                  step="1"
-                  value={item.quantity}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    if (next === "") {
-                      handleItemChange(item.id, "quantity", "");
-                      return;
+              <div className="grid gap-3 px-4 pt-4 sm:grid-cols-2">
+                <div>
+                  <Label
+                    htmlFor={`item-name-${item.id}`}
+                    className="mb-1 block text-sm font-medium"
+                  >
+                    Item Name
+                  </Label>
+                  <Input
+                    id={`item-name-${item.id}`}
+                    value={item.description}
+                    onChange={(e) =>
+                      handleItemChange(item.id, "description", e.target.value)
                     }
-                    const n = Number(next);
-                    // Never accept a negative or zero quantity.
-                    if (!Number.isFinite(n) || n < 1) return;
-                    handleItemChange(item.id, "quantity", next);
-                  }}
-                  onBlur={() => {
-                    const n = Number(item.quantity);
-                    if (!Number.isFinite(n) || n < 1) {
-                      handleItemChange(item.id, "quantity", "1");
+                    placeholder="Item name"
+                  />
+                </div>
+                <div>
+                  <Label
+                    htmlFor={`item-description-${item.id}`}
+                    className="mb-1 block text-sm font-medium"
+                  >
+                    Description <span className="font-normal text-navy-400">(optional)</span>
+                  </Label>
+                  <Input
+                    id={`item-description-${item.id}`}
+                    value={item.itemDescription}
+                    onChange={(e) =>
+                      handleItemChange(item.id, "itemDescription", e.target.value)
                     }
-                  }}
-                  placeholder="1"
-                />
+                    placeholder="Optional details"
+                  />
+                </div>
               </div>
-              <div className="w-24">
-                <Label
-                  htmlFor={`item-units-${item.id}`}
-                  className="mb-1 block text-sm font-medium"
-                >
-                  Unit
-                </Label>
-                <Select
-                  value={item.units}
-                  onValueChange={(v) => handleItemChange(item.id, "units", v)}
-                >
-                  <SelectTrigger id={`item-units-${item.id}`} className="w-full">
-                    <SelectValue placeholder="Unit" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {unitOptions.map((u) => (
-                      <SelectItem key={u} value={u}>
-                        {u}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+              <div className="mt-3 grid grid-cols-[5rem_minmax(0,1fr)_9rem] gap-3 px-4 pb-4">
+                <div>
+                  <Label
+                    htmlFor={`item-qty-${item.id}`}
+                    className="mb-1 block text-sm font-medium"
+                  >
+                    Qty.
+                  </Label>
+                  <Input
+                    id={`item-qty-${item.id}`}
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={item.quantity}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      if (next === "") {
+                        handleItemChange(item.id, "quantity", "");
+                        return;
+                      }
+                      const n = Number(next);
+                      // Never accept a negative or zero quantity.
+                      if (!Number.isFinite(n) || n < 1) return;
+                      handleItemChange(item.id, "quantity", next);
+                    }}
+                    onBlur={() => {
+                      const n = Number(item.quantity);
+                      if (!Number.isFinite(n) || n < 1) {
+                        handleItemChange(item.id, "quantity", "1");
+                      }
+                    }}
+                    placeholder="1"
+                  />
+                </div>
+                <div>
+                  <Label
+                    htmlFor={`item-units-${item.id}`}
+                    className="mb-1 block text-sm font-medium"
+                  >
+                    Unit
+                  </Label>
+                  <Select
+                    value={item.units}
+                    onValueChange={(v) => handleItemChange(item.id, "units", v)}
+                  >
+                    <SelectTrigger id={`item-units-${item.id}`} className="w-full">
+                      <SelectValue placeholder="Unit" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {unitOptions.map((u) => (
+                        <SelectItem key={u} value={u}>
+                          {u}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label
+                    htmlFor={`item-cost-${item.id}`}
+                    className="mb-1 block text-sm font-medium"
+                  >
+                    Unit Cost
+                  </Label>
+                  <Input
+                    id={`item-cost-${item.id}`}
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={item.unitCost}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      if (next === "") {
+                        handleItemChange(item.id, "unitCost", "");
+                        return;
+                      }
+                      const n = Number(next);
+                      // Unit cost can be zero, but never negative.
+                      if (!Number.isFinite(n) || n < 0) return;
+                      handleItemChange(item.id, "unitCost", next);
+                    }}
+                    placeholder="0.00"
+                  />
+                </div>
               </div>
-              <div className="w-24">
-                <Label
-                  htmlFor={`item-cost-${item.id}`}
-                  className="mb-1 block text-sm font-medium"
-                >
-                  Unit Cost
-                </Label>
-                <Input
-                  id={`item-cost-${item.id}`}
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={item.unitCost}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    if (next === "") {
-                      handleItemChange(item.id, "unitCost", "");
-                      return;
-                    }
-                    const n = Number(next);
-                    // Unit cost can be zero, but never negative.
-                    if (!Number.isFinite(n) || n < 0) return;
-                    handleItemChange(item.id, "unitCost", next);
-                  }}
-                  placeholder="0.00"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => removeItem(item.id)}
-                className="mb-[0.25rem] p-1 text-sm font-medium text-red-600 hover:text-red-800 hover:underline"
-                aria-label="Remove item"
-              >
-                Remove
-              </button>
             </div>
           ))}
         </div>
@@ -1076,14 +966,14 @@ export function LogDeliveryMockForm({
         type="button"
         onClick={addItem}
         className={cn(
-          "inline-flex items-center justify-center rounded-[4px] font-semibold",
-          "focus-visible:outline-2 focus-visible:outline-offset-2",
-          "disabled:pointer-events-none disabled:opacity-50",
-          "h-8 px-3.5 text-xs",
-          "border border-navy-200 bg-transparent text-navy-700 hover:bg-navy-100"
+          "inline-flex w-full items-center justify-center gap-1.5 rounded-lg",
+          "border border-dashed border-navy-300 bg-white text-sm font-medium text-navy-600",
+          "h-10 transition-colors hover:border-yellow-500 hover:bg-yellow-50 hover:text-navy-900",
+          "focus-visible:outline-2 focus-visible:outline-offset-2"
         )}
       >
-        Add item delivery
+        <Plus className="h-4 w-4" />
+        Add another item
       </button>
     </div>
   );
@@ -1099,7 +989,6 @@ export function LogDeliveryMockForm({
     <form onSubmit={handleSubmit}>
       <input type="hidden" name="assetType" value={step1.assetType} />
       <input type="hidden" name="stockType" value={step1.stockType} />
-      <input type="hidden" name="accountCode" value={step1.accountCode} />
       <input type="hidden" name="accountTitle" value={step1.accountTitle} />
       <input type="hidden" name="deliveryKind" value={step1.deliveryKind} />
       <input

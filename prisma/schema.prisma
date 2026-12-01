@@ -152,17 +152,22 @@ model Delivery {
 }
 
 model DeliveryItem {
-  id          String    @id @default(uuid()) @db.Uuid
-  delivery_id String    @db.Uuid
-  delivery    Delivery  @relation(fields: [delivery_id], references: [id], onDelete: Cascade)
-  item_name   String    @db.VarChar
-  unit        String?   @db.VarChar
-  quantity    Int
-  unit_cost   Decimal?  @db.Decimal(12, 2)
-  stocked_qty Int       @default(0)
-  created_at  DateTime? @default(now()) @db.Timestamptz
+  id               String    @id @default(uuid()) @db.Uuid
+  delivery_id      String    @db.Uuid
+  delivery         Delivery  @relation(fields: [delivery_id], references: [id], onDelete: Cascade)
+  item_name        String    @db.VarChar
+  item_description String?   @db.VarChar
+  /// System-generated per-item account code (AST/STK sequence). Each delivered
+  /// line gets its own code so the stocked inventory row stays traceable.
+  item_code        String?   @unique @db.VarChar
+  unit             String?   @db.VarChar
+  quantity         Int
+  unit_cost        Decimal?  @db.Decimal(12, 2)
+  stocked_qty      Int       @default(0)
+  created_at       DateTime? @default(now()) @db.Timestamptz
 
   @@index([delivery_id])
+  @@index([item_code])
   @@map("delivery_items")
 }
 
@@ -554,4 +559,206 @@ model PpmpAnalysisResult {
   created_at      DateTime? @default(now()) @db.Timestamptz
 
   @@map("ppmp_analysis_results")
+}
+
+// ---------------------------------------------------------------------------
+// PPMP procurement analysis (Pareto / Kraljic / consolidation / outliers /
+// schedule / contract-splitting). Separate from the cross-year analysis above
+// so both pipelines can coexist.
+// ---------------------------------------------------------------------------
+
+/// Saved header mapping per office. `header_map` maps a canonical field to the
+/// exact header label in that office's workbook, e.g.
+/// { "description": "Item Description", "qty": "Qty" }.
+model PpmpOfficeMapping {
+  id          String    @id @default(uuid()) @db.Uuid
+  office_key  String    @unique @db.VarChar(160)
+  office_name String?   @db.VarChar(200)
+  header_map  Json      @db.JsonB
+  /// Stable hash of the normalized header labels for this layout. Lets the
+  /// importer reuse an approved mapping even when the office banner is absent.
+  layout_fingerprint String? @db.VarChar(64)
+  /// The first parsed rows the user approved, kept for audit/review.
+  sample_rows Json?     @db.JsonB
+  created_by  String?   @db.Uuid
+  created_at  DateTime? @default(now()) @db.Timestamptz
+  updated_at  DateTime? @updatedAt @db.Timestamptz
+
+  @@index([layout_fingerprint])
+  @@map("ppmp_office_mappings")
+}
+
+/// Editable header spelling -> parser field dictionary. Built-in aliases still
+/// apply; rows here let an office approve new spellings without a deploy.
+model PpmpHeaderSynonym {
+  id           String    @id @default(uuid()) @db.Uuid
+  field        String    @db.VarChar(40)
+  header_label String    @db.VarChar(200)
+  normalized   String    @unique @db.VarChar(200)
+  created_by   String?   @db.Uuid
+  created_at   DateTime? @default(now()) @db.Timestamptz
+
+  @@index([field])
+  @@map("ppmp_header_synonyms")
+}
+
+/// Supply-risk score (1 = low, 5 = high) used by the Kraljic matrix.
+model PpmpCategoryRisk {
+  id            String    @id @default(uuid()) @db.Uuid
+  category_key  String    @unique @db.VarChar(200)
+  category_name String    @db.VarChar(200)
+  supply_risk   Int       @default(3)
+  notes         String?   @db.Text
+  updated_by    String?   @db.Uuid
+  updated_at    DateTime? @updatedAt @db.Timestamptz
+
+  @@map("ppmp_category_risk")
+}
+
+/// Configurable thresholds and mode rules (IRR of RA 12009 may change).
+model PpmpProcurementSetting {
+  version                      Int       @id
+  price_outlier_pct            Float     @default(20)
+  pareto_a_pct                 Float     @default(80)
+  pareto_b_pct                 Float     @default(95)
+  kraljic_spend_pct            Float     @default(80)
+  q4_bunch_threshold_pct       Float     @default(40)
+  splitting_min_count          Int       @default(3)
+  splitting_max_amount_cents   Int       @default(5000000)
+  line_tolerance_pct           Float     @default(1)
+  line_tolerance_min_cents     Int       @default(100)
+  large_lot_cents              Int       @default(50000000)
+  outlier_min_lines            Int       @default(3)
+  office_aliases               Json?     @db.JsonB
+  vague_terms                  Json?     @db.JsonB
+  // Phase 2 deterministic risk thresholds (data, not legal conclusions).
+  risk_min_samples             Int       @default(3)
+  risk_medium_delay_days       Int       @default(14)
+  risk_high_delay_days         Int       @default(30)
+  risk_medium_cost_ratio       Float     @default(1.05)
+  risk_high_cost_ratio         Float     @default(1.1)
+  mode_rules                   Json      @db.JsonB
+  updated_by                   String?   @db.Uuid
+  updated_at                   DateTime? @default(now()) @db.Timestamptz
+
+  @@map("ppmp_procurement_settings")
+}
+
+/// One completed procurement analysis run.
+model PpmpAnalysisRun {
+  id               String    @id @default(uuid()) @db.Uuid
+  user_id          String    @db.Uuid
+  fiscal_year      Int?
+  office_scope     String?   @db.VarChar(160)
+  file_ids         Json      @db.JsonB
+  status           String    @default("succeeded") @db.VarChar(20)
+  error_message    String?   @db.Text
+  settings         Json      @db.JsonB
+  summary          Json      @db.JsonB
+  pareto           Json      @db.JsonB
+  kraljic          Json      @db.JsonB
+  consolidation    Json      @db.JsonB
+  outliers         Json      @db.JsonB
+  schedule         Json      @db.JsonB
+  splitting        Json      @db.JsonB
+  aggregates       Json?     @db.JsonB
+  data_quality     Json      @db.JsonB
+  flagged          Json?     @db.JsonB
+  large_lots       Json?     @db.JsonB
+  vague_descriptions Json?   @db.JsonB
+  /// Phase 2: deterministic historical APP/PMR risk scoring payload.
+  risk_scores      Json?     @db.JsonB
+  limitations      Json      @db.JsonB
+  narrative        Json?     @db.JsonB
+  narrative_model  String?   @db.VarChar(120)
+  created_at       DateTime? @default(now()) @db.Timestamptz
+  completed_at     DateTime? @db.Timestamptz
+
+  lines PpmpProcurementLine[]
+
+  @@index([user_id, created_at(sort: Desc)])
+  @@map("ppmp_analysis_runs")
+}
+
+/// Normalized PPMP line — the single table every analytic reads from.
+model PpmpProcurementLine {
+  id              String   @id @default(uuid()) @db.Uuid
+  run_id          String   @db.Uuid
+  office          String?  @db.VarChar(200)
+  fund            String?  @db.VarChar(160)
+  pap_code        String?  @db.VarChar(120)
+  uacs_code       String?  @db.VarChar(120)
+  item            String   @db.Text
+  category        String?  @db.VarChar(200)
+  unit            String?  @db.VarChar(80)
+  quantity        Float?
+  unit_price_cents Int?
+  total_abc_cents Int?
+  procurement_mode String? @db.VarChar(160)
+  scheduled_month Int?
+  fiscal_year     Int?
+  source          Json     @db.JsonB
+  validation      Json?    @db.JsonB
+
+  run PpmpAnalysisRun @relation(fields: [run_id], references: [id], onDelete: Cascade)
+
+  @@index([run_id])
+  @@index([run_id, office])
+  @@index([run_id, category])
+  @@map("ppmp_procurement_lines")
+}
+
+// ---------------------------------------------------------------------------
+// PPMP Phase 2 — historical APP/PMR records used for deterministic risk
+// scoring. Plain statistics only: ratios, means, medians and standard
+// deviations. No model training, no external service.
+// ---------------------------------------------------------------------------
+
+/// A historical Annual Procurement Plan / award record.
+model PpmpHistoricalApp {
+  id            String    @id @default(uuid()) @db.Uuid
+  fiscal_year   Int
+  office        String    @db.VarChar(200)
+  category      String?   @db.VarChar(200)
+  item          String    @db.Text
+  uacs_code     String?   @db.VarChar(120)
+  abc_cents     Int?
+  awarded_cents Int?
+  supplier      String?   @db.VarChar(240)
+  planned_month Int?
+  award_date    DateTime? @db.Date
+  created_by    String?   @db.Uuid
+  created_at    DateTime? @default(now()) @db.Timestamptz
+  source        Json?     @db.JsonB
+
+  @@index([fiscal_year])
+  @@index([office])
+  @@index([category])
+  @@map("ppmp_historical_apps")
+}
+
+/// A historical Procurement Monitoring Report / post-award performance record.
+model PpmpHistoricalPmr {
+  id                     String    @id @default(uuid()) @db.Uuid
+  app_id                 String?   @db.Uuid
+  fiscal_year            Int
+  office                 String    @db.VarChar(200)
+  category               String?   @db.VarChar(200)
+  item                   String    @db.Text
+  uacs_code              String?   @db.VarChar(120)
+  abc_cents              Int?
+  actual_cost_cents      Int?
+  delivery_delay_days    Int?
+  variation_orders_cents Int?
+  supplier               String?   @db.VarChar(240)
+  status                 String?   @db.VarChar(40)
+  completed_at           DateTime? @db.Date
+  created_by             String?   @db.Uuid
+  created_at             DateTime? @default(now()) @db.Timestamptz
+  source                 Json?     @db.JsonB
+
+  @@index([fiscal_year])
+  @@index([office])
+  @@index([category])
+  @@map("ppmp_historical_pmrs")
 }

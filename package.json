@@ -16,6 +16,7 @@
     "seed:employee": "tsx scripts/seed-employee.ts",
     "seed:stock-types": "tsx scripts/seed-stock-types.ts",
     "seed:stock-catalog": "tsx scripts/seed-stock-catalog.ts",
+    "seed:stocks-100": "tsx --env-file=.env.local scripts/seed-stocks-100.ts",
     "contract:emit": "prisma contract emit",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",

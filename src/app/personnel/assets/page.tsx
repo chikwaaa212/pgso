@@ -7,7 +7,7 @@ import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { PAGE_SIZE } from "@/lib/constants";
 import { assetOptionDisabledReason } from "@/lib/asset-option";
 import { classifyCondition } from "@/lib/reporting";
-import { Boxes, Eye, Layers3, PackageSearch, QrCode, Send, Users } from "lucide-react";
+import { Eye, PackageSearch, QrCode, Send, ShieldCheck, Trash2, Users, X } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { PageHeader } from "@/components/personnel/PageHeader";
 import { Input } from "@/components/ui/input";
@@ -28,6 +28,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
+  disposeAsset,
   getUnifiedAsset,
   getUnifiedAssetsPage,
   type UnifiedAssetRow,
@@ -48,25 +49,19 @@ import { patchRowInPage, prependRowToPage, removeRowFromPage } from "@/lib/list-
 import AssetsLoading from "./loading";
 import styles from "../dashboard/page.module.css";
 import assetStyles from "./page.module.css";
+import qrRecord from "@/app/personnel/issues/qr-record.module.css";
 import stockStyles from "../stocks/page.module.css";
-import air from "../inspections/air-section.module.css";
 import { cn } from "@/lib/utils";
 
 function tone(status: string | null) {
   if (status === "available") return "ok";
-  if (status === "retired") return "warn";
+  if (status === "disposed" || status === "retired") return "warn";
   return "info";
 }
 
 function label(value: string | null) {
   if (!value) return "—";
   return value.charAt(0).toUpperCase() + value.slice(1).replace(/_/g, " ");
-}
-
-const NUMBER_FORMAT = new Intl.NumberFormat("en-PH");
-
-function fmtNumber(value: number) {
-  return NUMBER_FORMAT.format(value);
 }
 
 function initials(name: string) {
@@ -95,25 +90,18 @@ const STATUS_FILTERS = [
   { value: "available", label: "Available" },
   { value: "in use", label: "In use" },
   { value: "maintenance", label: "Maintenance" },
-  { value: "retired", label: "Retired" },
+  { value: "disposed", label: "Disposed" },
 ] as const;
 
 /**
- * The registry has two origins:
- * - `inspected` — asset lots a passed inspection fed into inventory.
- * - `added` — rows registered in the `assets` table (manual add / Excel import).
+ * The registry has two origins, merged into one list:
+ * - inspected asset lots a passed inspection fed into inventory
+ * - rows registered in the `assets` table (manual add / Excel import)
  * Inventory for stock-kind deliveries still lives on /personnel/stocks.
  */
 const SOURCE = "asset" as const;
 
-const ORIGIN_TABS = [
-  { value: "inspected", label: "From inspected" },
-  { value: "added", label: "From added" },
-] as const;
-
-type OriginTab = (typeof ORIGIN_TABS)[number]["value"];
-
-/** The whole tab window is loaded once; search/filter/page stay local. */
+/** Both origin windows are loaded once; search/filter/page stay local. */
 const FETCH_LIMIT = 1000;
 
 /** Yellow 24px action buttons — same treatment as the inspection page. */
@@ -126,11 +114,6 @@ export default function PersonnelAssetsPage() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
-  const [tab, setTab] = useState<OriginTab>(
-    searchParams.get("tab") === "added" ? "added" : "inspected"
-  );
-  const origin = tab;
-  const isInspected = tab === "inspected";
   const [query, setQuery] = useState(searchParams.get("q") ?? "");
   // Only the URL write is debounced — the table reads `query` directly so
   // typing filters results on the same keystroke, with no fetch involved.
@@ -146,25 +129,11 @@ export default function PersonnelAssetsPage() {
   const [qrRow, setQrRow] = useState<UnifiedAssetRow | null>(null);
   const [qrLoading, setQrLoading] = useState(false);
   const [assigneeRow, setAssigneeRow] = useState<UnifiedAssetRow | null>(null);
-
-  // Inspected lots are inventory rows: they carry no status/condition of their
-  // own, so those filters are ignored (and hidden) on that tab.
-  const effectiveStatus = isInspected ? "all" : statusFilter;
-  const effectiveCondition = isInspected ? "all" : conditionFilter;
-
-  const switchTab = useCallback(
-    (next: OriginTab) => {
-      if (next === tab) return;
-      setTab(next);
-      setPage(1);
-      setSelectedId(null);
-      if (next === "inspected") {
-        setStatusFilter("all");
-        setConditionFilter("all");
-      }
-    },
-    [tab]
-  );
+  // Row-level disposal: confirm overlay + optimistic patch so the table updates
+  // before the server round-trip finishes.
+  const [disposeRow, setDisposeRow] = useState<UnifiedAssetRow | null>(null);
+  const [disposingIds, setDisposingIds] = useState<string[]>([]);
+  const [disposeError, setDisposeError] = useState<string | null>(null);
 
   // URL persistence: page/search/filters survive reload + back-navigation.
   const setUrl = useCallback(
@@ -181,18 +150,18 @@ export default function PersonnelAssetsPage() {
 
   useEffect(() => {
     setUrl({
-      tab: tab === "inspected" ? null : tab,
       page: page === 1 ? null : String(page),
       q: debouncedQuery || null,
-      status: effectiveStatus,
-      condition: effectiveCondition,
+      status: statusFilter,
+      condition: conditionFilter,
       unit: unitFilter,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, page, debouncedQuery, effectiveStatus, effectiveCondition, unitFilter]);
+  }, [page, debouncedQuery, statusFilter, conditionFilter, unitFilter]);
 
-  // One read per tab (slim = no QR hydration). Search, filters, and paging
-  // then run in memory so results are instant and never flash a stale page.
+  // One unified read — inspected asset lots and added asset records are merged
+  // (and de-duplicated) by the query itself. Search, filters, and paging then
+  // run in memory so results are instant and never flash a stale page.
   const {
     data: registryData,
     loading,
@@ -202,17 +171,17 @@ export default function PersonnelAssetsPage() {
   } = useCachedAction(
     buildQueryKey({
       module: "personnel",
-      resource: 'assets',
+      resource: "assets",
       page: 1,
       pageSize: FETCH_LIMIT,
-      filters: { origin },
+      filters: { origin: "all" },
     }),
     () =>
       getUnifiedAssetsPage({
         page: 1,
         pageSize: FETCH_LIMIT,
         source: SOURCE,
-        origin,
+        origin: "all",
         slim: true,
       }),
     { staleTime: 60_000 }
@@ -221,7 +190,7 @@ export default function PersonnelAssetsPage() {
 
   const reload = useCallback(() => {
     // Own write (add / import / issue / edit): drop the dashboard snapshot and
-    // issuance/log caches too, then refetch this tab's window.
+    // issuance/log caches too, then refetch the merged window.
     bustClientCache([
       CLIENT_CACHE_KEYS.dashboard,
       CLIENT_CACHE_KEYS.issuances,
@@ -241,6 +210,51 @@ export default function PersonnelAssetsPage() {
     setSelectedId(null);
   };
 
+  // Optimistically swap one row's status in the merged window so the table
+  // repaints on confirm, then reconcile with the server write.
+  const patchRowStatus = useCallback(
+    (id: string, status: string | null, assignedTo: string | null) => {
+      mutateSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              rows: prev.rows.map((r) =>
+                r.id === id ? { ...r, status, assigned_to: assignedTo } : r
+              ),
+              data: prev.data.map((r) =>
+                r.id === id ? { ...r, status, assigned_to: assignedTo } : r
+              ),
+            }
+          : prev
+      );
+    },
+    [mutateSnapshot]
+  );
+
+  const handleDispose = useCallback(
+    async (row: UnifiedAssetRow) => {
+      const id = row.id;
+      // Close the confirm overlay immediately — the row flips to Disposed and
+      // the write finishes in the background.
+      setDisposeRow(null);
+      setDisposeError(null);
+      setDisposingIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+      patchRowStatus(id, "disposed", null);
+
+      const result = await disposeAsset(id, row.source ?? "asset");
+
+      setDisposingIds((prev) => prev.filter((x) => x !== id));
+      if (!result.success) {
+        // Roll the row back so the table never shows a disposal that failed.
+        patchRowStatus(id, row.status, row.assigned_to ?? null);
+        setDisposeError(result.error ?? "Could not dispose the asset.");
+        return;
+      }
+      reload();
+    },
+    [patchRowStatus, reload]
+  );
+
   // Dropdown options come from the loaded window itself — same values the
   // local filter compares against, so nothing can go missing.
   const uniqueValues = useCallback(
@@ -255,17 +269,21 @@ export default function PersonnelAssetsPage() {
 
   const hasActiveFilters =
     query.trim() !== "" ||
-    effectiveStatus !== "all" ||
-    effectiveCondition !== "all" ||
+    statusFilter !== "all" ||
+    conditionFilter !== "all" ||
     unitFilter !== "all";
 
-  // Local filtering + paging over the loaded tab window (server order).
+  // Local filtering + paging over the merged window.
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return rows.filter((row) => {
-      if (effectiveStatus !== "all" && (row.status ?? "available").trim().toLowerCase() !== effectiveStatus)
-        return false;
-      if (effectiveCondition !== "all" && (row.condition ?? "").trim().toLowerCase() !== effectiveCondition)
+      // An open repair ticket outranks the stored status: the item is under
+      // maintenance even if a later issuance flipped the column to "in use".
+      const effectiveStatus = row.open_repair
+        ? "maintenance"
+        : (row.status ?? "available").trim().toLowerCase();
+      if (statusFilter !== "all" && effectiveStatus !== statusFilter) return false;
+      if (conditionFilter !== "all" && (row.condition ?? "").trim().toLowerCase() !== conditionFilter)
         return false;
       if (unitFilter !== "all" && (row.unit ?? "").trim().toLowerCase() !== unitFilter) return false;
       if (!needle) return true;
@@ -283,6 +301,7 @@ export default function PersonnelAssetsPage() {
         row.brand,
         row.unit,
         row.status,
+        row.open_repair ? "maintenance under repair" : null,
         row.condition,
         row.dv_tracking_number,
         row.supplier_payee,
@@ -291,7 +310,7 @@ export default function PersonnelAssetsPage() {
         row.dv_number,
       ].some((value) => value != null && value.toLowerCase().includes(needle));
     });
-  }, [rows, query, effectiveStatus, effectiveCondition, unitFilter]);
+  }, [rows, query, statusFilter, conditionFilter, unitFilter]);
 
   const total = filtered.length;
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
@@ -303,16 +322,6 @@ export default function PersonnelAssetsPage() {
   // for the property number again.
   const highlightId = searchParams.get("highlight");
   const highlightHandled = useRef<string | null>(null);
-  const highlightTabTried = useRef(false);
-  useEffect(() => {
-    if (!highlightId || loading || rows.length === 0) return;
-    if (rows.some((r) => r.id === highlightId)) return;
-    // The recommendation always points at an `assets` row ("From added"), but
-    // a hand-edited URL may land on the wrong tab — try the other one once.
-    if (highlightTabTried.current) return;
-    highlightTabTried.current = true;
-    switchTab(isInspected ? "added" : "inspected");
-  }, [highlightId, loading, rows, isInspected, switchTab]);
 
   useEffect(() => {
     if (!highlightId || loading) return;
@@ -330,23 +339,6 @@ export default function PersonnelAssetsPage() {
     return () => window.clearTimeout(timer);
   }, [highlightId, filtered, loading, pageSize]);
 
-  // Ledger-style summary, computed over the loaded tab window — same cards as
-  // /personnel/stocks so both registries read the same way.
-  const stats = useMemo(() => {
-    let units = 0;
-    let assigned = 0;
-    for (const row of rows) {
-      if (typeof row.quantity === "number") units += row.quantity;
-      if (row.assigned_to || (row.assignees?.length ?? 0) > 0) assigned += 1;
-    }
-    return {
-      items: rows.length,
-      units,
-      assigned,
-      available: rows.length - assigned,
-    };
-  }, [rows]);
-
   const clearFilters = () => {
     setQuery("");
     setStatusFilter("all");
@@ -359,8 +351,6 @@ export default function PersonnelAssetsPage() {
   const handleAssetCreateEvent = useCallback(
     (e: AssetMutationEvent) => {
       if (e.phase === "start") {
-        // Only the "added" tab can claim a brand-new registry row.
-        if (origin !== "added") return;
         mutateSnapshot((prev) => (prev ? prependRowToPage(prev, e.temp) : prev));
         return;
       }
@@ -379,7 +369,7 @@ export default function PersonnelAssetsPage() {
       // Failure — roll the optimistic row back out of the window.
       mutateSnapshot((prev) => (prev ? removeRowFromPage(prev, e.tempId) : prev));
     },
-    [mutateSnapshot, origin]
+    [mutateSnapshot]
   );
 
   /**
@@ -430,19 +420,6 @@ export default function PersonnelAssetsPage() {
     [mutateSnapshot]
   );
 
-  const selectedRow = rows.find((r) => r.id === selectedId) ?? null;
-  // One shared availability rule (lib/asset-option) — the picker, the row
-  // action and the server action must agree on what "assignable" means.
-  const selectedAssignReason = selectedRow
-    ? assetOptionDisabledReason({
-        source: selectedRow.source === "stock" ? "stock" : "asset",
-        status: selectedRow.status,
-        quantity: selectedRow.quantity,
-        assigned_to: selectedRow.assigned_to,
-        condition: selectedRow.condition,
-      })
-    : null;
-  const selectedAssignable = selectedRow !== null && selectedAssignReason === null;
 
   // QR is generated on demand for the one row you click — the list window
   // never carries 1000 data URLs.
@@ -471,115 +448,31 @@ export default function PersonnelAssetsPage() {
   return (
     <section className={styles.section}>
       <PageHeader
-        eyebrow="Asset registry"
         title="Assets"
-        subtitle={
-          isInspected
-            ? "Assets received from passed inspections."
-            : "Assets added to the registry."
-        }
-        meta="Select a row to issue it, or open a record for its full history."
         actions={
           <div className={styles.actions}>
-            <Button
-              type="button"
-              disabled={selectedId !== null && !selectedAssignable}
-              title={
-                selectedId !== null && !selectedAssignable
-                  ? `Cannot assign — ${(selectedAssignReason ?? "unavailable").toLowerCase()}`
-                  : "Issue the selected asset"
-              }
-              onClick={() => {
-                setPresetAssetId(selectedId);
-                setIssuanceOpen(true);
-              }}
-              className={ACTION_BTN}
-            >
-              <Send size={13} aria-hidden="true" />
-              Issue / Assign
-            </Button>
-            {!isInspected ? (
-              <>
-                <AddAssetDialog
-                  onSuccess={reload}
-                  onMutationEvent={handleAssetCreateEvent}
-                  triggerClassName={ACTION_BTN}
-                />
-                <ImportAssetsDialog onSuccess={reload} triggerClassName={ACTION_BTN} />
-                <AddColumnDialog onSuccess={reload} triggerClassName={ACTION_BTN} />
-              </>
-            ) : null}
+            <AddAssetDialog
+              onSuccess={reload}
+              onMutationEvent={handleAssetCreateEvent}
+              triggerClassName={ACTION_BTN}
+            />
+            <ImportAssetsDialog onSuccess={reload} triggerClassName={ACTION_BTN} />
+            <AddColumnDialog onSuccess={reload} triggerClassName={ACTION_BTN} />
           </div>
         }
       />
 
-      <div className={assetStyles.originTabsRow}>
-        <div className={air.tabs} role="tablist" aria-label="Asset origin">
-          {ORIGIN_TABS.map((t) => (
-            <button
-              key={t.value}
-              type="button"
-              role="tab"
-              aria-selected={tab === t.value}
-              className={air.tab}
-              data-active={tab === t.value}
-              onClick={() => switchTab(t.value)}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className={stockStyles.summary}>
-        <div className={stockStyles.summaryCard}>
-          <span className={stockStyles.summaryIcon}>
-            <Boxes size={16} aria-hidden="true" />
-          </span>
-          <div className={stockStyles.summaryBody}>
-            <p className={stockStyles.summaryLabel}>Items in the registry</p>
-            <p className={stockStyles.summaryValue}>{fmtNumber(stats.items)}</p>
-            <p className={stockStyles.summaryMeta}>
-              {isInspected
-                ? "Received from passed inspections"
-                : "Registered asset records"}
-            </p>
-          </div>
-        </div>
-
-        <div className={stockStyles.summaryCard}>
-          <span className={stockStyles.summaryIcon}>
-            <Layers3 size={16} aria-hidden="true" />
-          </span>
-          <div className={stockStyles.summaryBody}>
-            <p className={stockStyles.summaryLabel}>Units on hand</p>
-            <p className={stockStyles.summaryValue}>{fmtNumber(stats.units)}</p>
-            <p className={stockStyles.summaryMeta}>
-              Total quantity across all items
-            </p>
-          </div>
-        </div>
-
-        <div
-          className={stockStyles.summaryCard}
-          data-tone={stats.assigned > 0 ? "info" : undefined}
-        >
-          <span className={stockStyles.summaryIcon}>
-            <Users size={16} aria-hidden="true" />
-          </span>
-          <div className={stockStyles.summaryBody}>
-            <p className={stockStyles.summaryLabel}>Assigned to employees</p>
-            <p className={stockStyles.summaryValue}>{fmtNumber(stats.assigned)}</p>
-            <p className={stockStyles.summaryMeta}>
-              {stats.items === 0
-                ? "No asset records yet"
-                : `${fmtNumber(stats.available)} available to issue`}
-            </p>
-          </div>
-        </div>
-      </div>
-
       <Card className={stockStyles.panel}>
+        {disposeError ? (
+          <p
+            role="alert"
+            className={assetStyles.disposeError}
+            onClick={() => setDisposeError(null)}
+            title="Dismiss"
+          >
+            {disposeError}
+          </p>
+        ) : null}
         <div className={stockStyles.toolbar}>
           <p className={stockStyles.toolbarInfo} aria-live="polite">
             {!registryData ? (
@@ -611,47 +504,43 @@ export default function PersonnelAssetsPage() {
               className={stockStyles.search}
               aria-label="Search assets"
             />
-            {!isInspected ? (
-              <Select
-                value={statusFilter}
-                onValueChange={(v) => {
-                  setStatusFilter(v);
-                  resetPage();
-                }}
-              >
-                <SelectTrigger className={stockStyles.accountSelect} aria-label="Filter by status">
-                  <SelectValue placeholder="Status" />
-                </SelectTrigger>
-                <SelectContent>
-                  {STATUS_FILTERS.map((f) => (
-                    <SelectItem key={f.value} value={f.value}>
-                      {f.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            ) : null}
-            {!isInspected ? (
-              <Select
-                value={conditionFilter}
-                onValueChange={(v) => {
-                  setConditionFilter(v);
-                  resetPage();
-                }}
-              >
-                <SelectTrigger className={stockStyles.levelSelect} aria-label="Filter by condition">
-                  <SelectValue placeholder="Condition" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All conditions</SelectItem>
-                  {conditionOptions.map(([key, display]) => (
-                    <SelectItem key={key} value={key}>
-                      {label(display)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            ) : null}
+            <Select
+              value={statusFilter}
+              onValueChange={(v) => {
+                setStatusFilter(v);
+                resetPage();
+              }}
+            >
+              <SelectTrigger className={stockStyles.accountSelect} aria-label="Filter by status">
+                <SelectValue placeholder="Status" />
+              </SelectTrigger>
+              <SelectContent>
+                {STATUS_FILTERS.map((f) => (
+                  <SelectItem key={f.value} value={f.value}>
+                    {f.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select
+              value={conditionFilter}
+              onValueChange={(v) => {
+                setConditionFilter(v);
+                resetPage();
+              }}
+            >
+              <SelectTrigger className={stockStyles.levelSelect} aria-label="Filter by condition">
+                <SelectValue placeholder="Condition" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All conditions</SelectItem>
+                {conditionOptions.map(([key, display]) => (
+                  <SelectItem key={key} value={key}>
+                    {label(display)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <Select
               value={unitFilter}
               onValueChange={(v) => {
@@ -703,21 +592,16 @@ export default function PersonnelAssetsPage() {
               <span className={stockStyles.emptyIcon}>
                 <PackageSearch size={20} aria-hidden="true" />
               </span>
-              <p className={stockStyles.emptyTitle}>
-                {isInspected ? "No inspected assets yet" : "No assets registered yet"}
-              </p>
+              <p className={stockStyles.emptyTitle}>No assets in the registry yet</p>
               <p className={stockStyles.emptyText}>
-                {isInspected
-                  ? "Assets appear here automatically once an asset delivery passes inspection."
-                  : "Use Add asset or Import Excel to start the registry."}
+                Use Add asset or Import Excel to start the registry, or record an
+                inspection to add inspected assets automatically.
               </p>
-              {isInspected ? (
-                <div className={stockStyles.emptyActions}>
-                  <Link href="/personnel/inspections" className={stockStyles.emptyPrimary}>
-                    Go to Inspections
-                  </Link>
-                </div>
-              ) : null}
+              <div className={stockStyles.emptyActions}>
+                <Link href="/personnel/inspections" className={stockStyles.emptyPrimary}>
+                  Go to Inspections
+                </Link>
+              </div>
             </div>
           )
         ) : (
@@ -727,25 +611,37 @@ export default function PersonnelAssetsPage() {
                 <thead>
                   <tr>
                     <th className={assetStyles.cCode}>Account Code</th>
-                    <th className={assetStyles.cType}>Type</th>
                     <th className={assetStyles.cTitle}>Asset Title</th>
                     <th className={assetStyles.cQty}>Qty Available</th>
                     <th className={assetStyles.cAvailability}>Condition</th>
                     <th className={assetStyles.cAssignee}>Assigned to</th>
                     <th className={assetStyles.cStatus}>Status</th>
+                    <th className={assetStyles.cQr}>QR code</th>
                     <th className={assetStyles.cActions}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {visible.map((a) => {
                     const isSelected = selectedId === a.id;
-                    const statusKey = (a.status ?? "available").trim().toLowerCase();
+                    const openRepair = a.open_repair === true;
+                    // An open repair ticket keeps the item out of service even
+                    // when the stored status was overwritten later.
+                    const statusKey = openRepair
+                      ? "maintenance"
+                      : (a.status ?? "available").trim().toLowerCase();
                     const conditionClass = classifyCondition(a.condition);
                     // Unserviceable equipment cannot be Available. Show it as
                     // Not available even if legacy data still stores "available".
                     const unserviceable = conditionClass === "unserviceable";
-                    const displayStatus =
-                      unserviceable && statusKey === "available"
+                    // Maintenance items are out of service too, so they get the
+                    // same disposal action as unserviceable units.
+                    const disposable = unserviceable || statusKey === "maintenance";
+                    // Disposal is terminal: once written, the status column must
+                    // say so instead of being forced back to "Not available".
+                    const disposed = statusKey === "disposed";
+                    const displayStatus = openRepair
+                      ? "maintenance"
+                      : unserviceable && statusKey === "available"
                         ? "maintenance"
                         : a.status;
                     const outOfStock = typeof a.quantity === "number" && a.quantity <= 0;
@@ -758,7 +654,7 @@ export default function PersonnelAssetsPage() {
                     // a lot with units still on hand stays assignable.
                     const assignBlockReason = assetOptionDisabledReason({
                       source: a.source === "stock" ? "stock" : "asset",
-                      status: a.status,
+                      status: openRepair ? "maintenance" : a.status,
                       quantity: a.quantity,
                       assigned_to: a.assigned_to,
                       condition: a.condition,
@@ -771,9 +667,7 @@ export default function PersonnelAssetsPage() {
                         className={
                           isSelected
                             ? assetStyles.selectedRow
-                            : alreadyAssigned
-                              ? assetStyles.issuedRow
-                              : assetStyles.selectableRow
+                            : assetStyles.selectableRow
                         }
                         data-selected={isSelected ? "true" : undefined}
                         aria-selected={isSelected}
@@ -789,9 +683,6 @@ export default function PersonnelAssetsPage() {
                       >
                         <td className={assetStyles.cCode} title={a.account_code ?? undefined}>
                           {a.account_code ?? "—"}
-                        </td>
-                        <td className={assetStyles.cType} title={a.category ?? undefined}>
-                          {label(a.category)}
                         </td>
                         <td
                           className={assetStyles.cTitle}
@@ -866,26 +757,46 @@ export default function PersonnelAssetsPage() {
                             <span
                               className={styles.status}
                               data-tone={
-                                unserviceable
-                                  ? "bad"
-                                  : outOfStock
-                                    ? "bad"
-                                    : tone(
-                                        alreadyAssigned && statusKey === "available"
-                                          ? "in use"
-                                          : displayStatus
-                                      )
+                                disposed
+                                  ? "warn"
+                                  : openRepair
+                                    ? "info"
+                                    : unserviceable
+                                      ? "bad"
+                                      : outOfStock
+                                        ? "bad"
+                                        : tone(
+                                            alreadyAssigned && statusKey === "available"
+                                              ? "in use"
+                                              : displayStatus
+                                          )
                               }
                             >
-                              {unserviceable
-                                ? "Not available"
-                                : outOfStock
-                                  ? "Out of stock"
-                                  : alreadyAssigned && statusKey === "available"
-                                    ? "Assigned"
-                                    : label(displayStatus)}
+                              {disposed
+                                ? "Disposed"
+                                : openRepair
+                                  ? "Maintenance"
+                                  : unserviceable
+                                    ? "Not available"
+                                    : outOfStock
+                                      ? "Out of stock"
+                                      : alreadyAssigned && statusKey === "available"
+                                        ? "Assigned"
+                                        : label(displayStatus)}
                             </span>
                           </span>
+                        </td>
+                        <td className={assetStyles.cQr} onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            className={assetStyles.rowActionMuted}
+                            title="View QR codes"
+                            aria-label={`View QR codes of ${a.article ?? a.account_code ?? "asset"}`}
+                            onClick={() => void openQr(a)}
+                          >
+                            <QrCode size={14} aria-hidden="true" />
+                            View QR
+                          </button>
                         </td>
                         <td className={assetStyles.cActions} onClick={(e) => e.stopPropagation()}>
                           <span className={assetStyles.actionsCell}>
@@ -898,32 +809,43 @@ export default function PersonnelAssetsPage() {
                               <Eye size={14} aria-hidden="true" />
                               View
                             </Link>
-                            <button
-                              type="button"
-                              className={assetStyles.rowAction}
-                              disabled={!assignable}
-                              title={
-                                assignBlockReason
-                                  ? `Cannot assign — ${assignBlockReason.toLowerCase()}`
-                                  : "Assign this asset"
-                              }
-                              onClick={() => {
-                                setPresetAssetId(a.id);
-                                setIssuanceOpen(true);
-                              }}
-                            >
-                              <Send size={14} aria-hidden="true" />
-                              Assign
-                            </button>
-                            <button
-                              type="button"
-                              className={assetStyles.rowIconAction}
-                              title="Show QR code"
-                              aria-label={`Show QR code of ${a.article ?? a.account_code ?? "asset"}`}
-                              onClick={() => void openQr(a)}
-                            >
-                              <QrCode size={14} />
-                            </button>
+                            {disposable ? (
+                              <button
+                                type="button"
+                                className={assetStyles.rowActionDanger}
+                                disabled={
+                                  disposingIds.includes(a.id) ||
+                                  statusKey === "disposed"
+                                }
+                                title={
+                                  statusKey === "disposed"
+                                    ? "This asset is already disposed"
+                                    : "Dispose this asset"
+                                }
+                                onClick={() => setDisposeRow(a)}
+                              >
+                                <Trash2 size={14} aria-hidden="true" />
+                                {statusKey === "disposed" ? "Disposed" : "Dispose"}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className={assetStyles.rowAction}
+                                disabled={!assignable}
+                                title={
+                                  assignBlockReason
+                                    ? `Cannot assign — ${assignBlockReason.toLowerCase()}`
+                                    : "Assign this asset"
+                                }
+                                onClick={() => {
+                                  setPresetAssetId(a.id);
+                                  setIssuanceOpen(true);
+                                }}
+                              >
+                                <Send size={14} aria-hidden="true" />
+                                Assign
+                              </button>
+                            )}
                           </span>
                         </td>
                       </tr>
@@ -950,6 +872,47 @@ export default function PersonnelAssetsPage() {
           </>
         )}
       </Card>
+
+      {/* Row disposal confirmation — confirming closes this overlay at once and
+          flips the row to Disposed while the write runs in the background. */}
+      <Dialog
+        open={disposeRow !== null}
+        onOpenChange={(v) => {
+          if (!v) setDisposeRow(null);
+        }}
+      >
+        <DialogContent className="bg-white sm:max-w-md dark:bg-white">
+          <DialogHeader>
+            <DialogTitle>Dispose this asset?</DialogTitle>
+            <DialogDescription>
+              {disposeRow
+                ? `${disposeRow.article ?? disposeRow.account_code ?? "This asset"} ${
+                    classifyCondition(disposeRow.condition) === "unserviceable"
+                      ? "is unserviceable"
+                      : "is under maintenance"
+                  }. Disposing marks it permanently unavailable and releases any holder.`
+                : "—"}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <button
+              type="button"
+              className={assetStyles.rowActionMuted}
+              onClick={() => setDisposeRow(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className={assetStyles.rowActionDanger}
+              onClick={() => disposeRow && void handleDispose(disposeRow)}
+            >
+              <Trash2 size={14} aria-hidden="true" />
+              Dispose asset
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog
         open={assigneeRow !== null}
@@ -1016,32 +979,67 @@ export default function PersonnelAssetsPage() {
           }
         }}
       >
-        <DialogContent className="bg-white sm:max-w-xs dark:bg-white">
-          <DialogHeader>
-            <DialogTitle>Unit tags &amp; QR codes</DialogTitle>
-            <DialogDescription>
-              {qrRow ? `${qrRow.article ?? qrRow.account_code ?? "Asset"} — one item code per piece` : "—"}
-            </DialogDescription>
-          </DialogHeader>
+        <DialogContent
+          className={`${qrRecord.dialogWide} sm:max-w-2xl`}
+          showCloseButton={false}
+        >
+          <DialogTitle className="sr-only">
+            Unit tags &amp; QR codes
+            {qrRow ? ` — ${qrRow.article ?? qrRow.account_code ?? "asset"}` : ""}
+          </DialogTitle>
           {qrRow ? (
-            <AssetUnitsList
-              recordId={qrRow.id}
-              fallbackQr={qrRow.qr_data_url}
-              fallbackCode={qrRow.qr_code ?? qrRow.account_code}
-            />
+            <article className={qrRecord.record}>
+              <header className={qrRecord.header}>
+                <div className={qrRecord.headerBar}>
+                  <span className={qrRecord.docTag}>ASSET</span>
+                  <span className={qrRecord.docNo}>
+                    {qrRow.account_code ?? qrRow.qr_code ?? "No account code"}
+                  </span>
+                  <button
+                    type="button"
+                    className={qrRecord.closeBtn}
+                    onClick={() => setQrRow(null)}
+                    aria-label="Close"
+                    title="Close"
+                  >
+                    <X size={16} aria-hidden="true" />
+                  </button>
+                </div>
+                <h2 className={qrRecord.headerTitle}>Unit tags &amp; QR codes</h2>
+                <p className={qrRecord.headerSub}>
+                  {qrRow.article ?? qrRow.account_code ?? "Asset"} — one item code
+                  per piece
+                </p>
+              </header>
+
+              <AssetUnitsList
+                recordId={qrRow.id}
+                fallbackQr={qrRow.qr_data_url}
+                fallbackCode={qrRow.qr_code ?? qrRow.account_code}
+              />
+
+              <footer className={qrRecord.footer}>
+                <p className={qrRecord.note}>
+                  <ShieldCheck size={15} aria-hidden="true" />
+                  <span>
+                    Every physical piece has its own item code and QR tag. Scan a
+                    tag to open that piece&apos;s record.
+                  </span>
+                </p>
+                <div className={qrRecord.actions}>
+                  <button
+                    type="button"
+                    className={qrRecord.btnOutline}
+                    onClick={() => setQrRow(null)}
+                  >
+                    Close
+                  </button>
+                </div>
+              </footer>
+            </article>
           ) : qrLoading ? (
             <p className={assetStyles.qrPlaceholder}>Generating QR code…</p>
           ) : null}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setQrRow(null)}
-              className="h-8 rounded-[4px] px-3.5 text-xs font-semibold"
-            >
-              Close
-            </Button>
-          </DialogFooter>
         </DialogContent>
       </Dialog>
 
@@ -1055,6 +1053,7 @@ export default function PersonnelAssetsPage() {
           }}
           mode="direct"
           presetAssetId={presetAssetId}
+          lockedKind="asset"
           onOptimisticSubmit={applyIssuanceOptimistic}
           onFailure={refreshSnapshot}
           onSuccess={() => {

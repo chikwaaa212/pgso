@@ -17,7 +17,6 @@ import {
   PackageCheck,
   QrCode,
   RotateCcw,
-  ScanLine,
   ShieldCheck,
   Upload,
   UserRound,
@@ -496,9 +495,6 @@ export function QrScanner({
 
       <div className={s.header}>
         <div className={s.headerMain}>
-          <span className={s.eyebrow}>
-            <ScanLine size={13} aria-hidden="true" /> QR Scanner
-          </span>
           <h1 className={s.title}>{title}</h1>
           <p className={s.subtitle}>{subtitle}</p>
         </div>
@@ -639,55 +635,6 @@ export function QrScanner({
 
         <aside className={s.asideColumn}>
           <div className={s.card}>
-            <h2 className={s.cardTitle}>Codes this scanner reads</h2>
-            <ul className={s.guideList}>
-              <li className={s.guideItem}>
-                <span className={s.guideIcon} aria-hidden="true">
-                  <FileText size={15} />
-                </span>
-                <span className={s.guideText}>
-                  <span className={s.guideTitle}>Completed request</span>
-                  <span className={s.guideBody}>
-                    Shows the requester, item lines, and completion dates.
-                  </span>
-                </span>
-              </li>
-              <li className={s.guideItem}>
-                <span className={s.guideIcon} aria-hidden="true">
-                  <ShieldCheck size={15} />
-                </span>
-                <span className={s.guideText}>
-                  <span className={s.guideTitle}>PAR / ICS issuance</span>
-                  <span className={s.guideBody}>
-                    Shows the document number, issued-to employee, and item.
-                  </span>
-                </span>
-              </li>
-              <li className={s.guideItem}>
-                <span className={s.guideIcon} aria-hidden="true">
-                  <Package size={15} />
-                </span>
-                <span className={s.guideText}>
-                  <span className={s.guideTitle}>Asset or stock tag</span>
-                  <span className={s.guideBody}>
-                    Shows property details, location, status, and record actions.
-                  </span>
-                </span>
-              </li>
-            </ul>
-          </div>
-
-          <div className={s.card}>
-            <h2 className={s.cardTitle}>Tips for a clean read</h2>
-            <ol className={s.steps}>
-              <li>Fill the frame with the QR code and keep the camera steady.</li>
-              <li>Use even light; avoid glare on glossy stickers or paper.</li>
-              <li>If the camera struggles, upload a screenshot or photo instead.</li>
-              <li>Every scan stays in Recent scans for this browser session.</li>
-            </ol>
-          </div>
-
-          <div className={s.card}>
             <div className={s.recentHead}>
               <h2 className={s.cardTitle}>Recent scans</h2>
               {recent.length ? (
@@ -739,16 +686,6 @@ export function QrScanner({
               </p>
             )}
           </div>
-
-          {portal === "public" ? (
-            <div className={s.card}>
-              <h2 className={s.cardTitle}>Signed-out access</h2>
-              <p className={s.guideBody}>
-                Asset tags are identification-only here. Sign in with a PGSO
-                account to see the custodian, costs, and custody history.
-              </p>
-            </div>
-          ) : null}
         </aside>
       </div>
     </section>

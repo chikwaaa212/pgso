@@ -209,6 +209,43 @@
   padding: 0 10px;
 }
 
+/* ─── LGU / Fund bar (Appendix 50) ───────────────────────────────────────── */
+
+.topBar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-top: 2px solid #000;
+}
+
+.topBarItem {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  margin: 0;
+  padding: 4px 8px;
+  min-height: 24px;
+  box-sizing: border-box;
+}
+
+.topBarItem + .topBarItem {
+  border-left: 2px solid #000;
+}
+
+.topBarLabel {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-weight: 700;
+}
+
+.topBarValue {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 1.25em;
+  border-bottom: 1px solid #000;
+  padding: 0 4px;
+  overflow-wrap: anywhere;
+}
+
 /* ─── Header: two columns, ruled rows ─────────────────────────────────────── */
 
 .headerGrid {
@@ -304,23 +341,58 @@
   text-align: center;
 }
 
+.cellRight {
+  text-align: right;
+}
+
 .cellStock {
-  width: 18%;
+  width: 16%;
 }
 
 .cellDesc {
-  width: 46%;
+  width: 32%;
   text-align: left;
 }
 
 .cellUnit {
-  width: 12%;
+  width: 10%;
   text-align: center;
 }
 
 .cellQty {
-  width: 24%;
+  width: 10%;
   text-align: center;
+}
+
+.cellCost {
+  width: 14%;
+}
+
+.cellTotal {
+  width: 18%;
+}
+
+/* ─── Purpose row (Appendix 50) ───────────────────────────────────────────── */
+
+.purpose {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  border-top: 2px solid #000;
+  padding: 6px 8px;
+  min-height: 30px;
+  box-sizing: border-box;
+  font-size: 12px;
+}
+
+.purposeLabel {
+  flex-shrink: 0;
+}
+
+.purposeValue {
+  flex: 1 1 auto;
+  min-height: 1.25em;
+  border-bottom: 1px solid #000;
 }
 
 /* ─── Bottom Inspection / Acceptance ──────────────────────────────────────── */
@@ -406,9 +478,15 @@
 }
 
 @media (max-width: 640px) {
+  .topBar,
   .headerGrid,
   .bottomGrid {
     grid-template-columns: 1fr;
+  }
+
+  .topBarItem + .topBarItem {
+    border-left: none;
+    border-top: 1px solid #000;
   }
 
   .headerColRight {

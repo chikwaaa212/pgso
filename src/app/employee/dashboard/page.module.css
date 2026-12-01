@@ -12,19 +12,6 @@
   gap: 1rem;
 }
 
-.crumb {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  font-size: 0.75rem;
-  color: var(--color-navy-500);
-}
-
-.crumb [data-current="true"] {
-  color: var(--color-navy-800);
-  font-weight: 600;
-}
-
 /* ---------------- Hero ---------------- */
 
 .hero {
@@ -480,20 +467,46 @@
 .rowTag {
   flex-shrink: 0;
   padding: 0.125rem 0.4375rem;
-  border-radius: 0.25rem;
-  border: 1px solid var(--color-navy-200);
+  border: 1px solid transparent;
+  border-radius: 999px;
   background: #f8fafc;
   font-size: 0.625rem;
   font-weight: 700;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
+  white-space: nowrap;
   color: var(--color-navy-600);
 }
 
-.rowTag[data-kind="stock"] {
-  border-color: rgba(230, 168, 0, 0.35);
+/* Same tone palette as the Assigned page Status pills. */
+.rowTag[data-tone="ok"] {
+  border-color: rgba(22, 163, 74, 0.28);
+  background: #f0fdf4;
+  color: #15803d;
+}
+
+.rowTag[data-tone="warn"] {
+  border-color: rgba(230, 168, 0, 0.4);
   background: #fffaeb;
   color: #8a6700;
+}
+
+.rowTag[data-tone="bad"] {
+  border-color: rgba(220, 38, 38, 0.25);
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.rowTag[data-tone="info"] {
+  border-color: rgba(37, 99, 235, 0.28);
+  background: #eff4ff;
+  color: #1d4ed8;
+}
+
+.rowTag[data-tone="neutral"] {
+  border-color: var(--color-navy-200);
+  background: #f8fafc;
+  color: var(--color-navy-600);
 }
 
 /* ---------------- Request status ---------------- */

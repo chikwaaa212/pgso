@@ -6,21 +6,14 @@ import rep from "./page.module.css";
 
 /**
  * Repairs-specific skeleton — mirrors PersonnelRepairsPage 1:1 (header +
- * yellow action, four summary tiles in one row, status tabs, toolbar,
- * 7-column table, footer) so content swaps in without layout shift.
+ * yellow action, status tabs, toolbar, 7-column table, footer) so content
+ * swaps in without layout shift.
  *
  * Static chrome renders with the real classes; only live values are pulse
  * placeholders sized to the real cells.
  */
 
 const STATUS_TABS = ["All", "Pending", "In progress", "Completed"] as const;
-
-const STATS = [
-  "Total tickets",
-  "Pending",
-  "In progress",
-  "Completed",
-] as const;
 
 /** Exactly the columns the real table renders (see page.tsx). */
 const HEADERS = [
@@ -56,9 +49,6 @@ export default function RepairsLoading() {
       <div className={styles.headerRow}>
         <div>
           <h1 className={styles.title}>Repairs</h1>
-          <p className={styles.subtitle} aria-hidden="true">
-            Only the repair tickets you logged, in one place.
-          </p>
         </div>
         <div className={styles.actions} aria-hidden="true">
           <span className={YELLOW_BTN}>
@@ -66,23 +56,6 @@ export default function RepairsLoading() {
             New repair
           </span>
         </div>
-      </div>
-
-      {/* Four summary tiles in one row */}
-      <div className={rep.summary} aria-hidden="true">
-        {STATS.map((label) => (
-          <div key={label} className={stockStyles.summaryCard}>
-            <span
-              className={`${stockStyles.summaryIcon} animate-pulse`}
-              aria-hidden="true"
-            />
-            <div className={stockStyles.summaryBody}>
-              <p className={stockStyles.summaryLabel}>{label}</p>
-              <TextPulse className="h-7 w-12" />
-              <TextPulse className="h-[1.125rem] w-32" />
-            </div>
-          </div>
-        ))}
       </div>
 
       {/* Status tabs above the panel */}

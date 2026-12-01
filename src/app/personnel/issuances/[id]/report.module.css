@@ -87,6 +87,12 @@
   color: #1d4ed8;
 }
 
+.docIcon[data-kind="RIS"] {
+  border-color: #fde68a;
+  background-color: #fffbeb;
+  color: #b45309;
+}
+
 .headlineText {
   min-width: 0;
 }
@@ -128,6 +134,11 @@
 .docTag[data-kind="ICS"] {
   background-color: #dbeafe;
   color: #1d4ed8;
+}
+
+.docTag[data-kind="RIS"] {
+  background-color: #fef3c7;
+  color: #92400e;
 }
 
 .metaRow {
@@ -427,6 +438,11 @@
 .relatedKind[data-kind="ICS"] {
   background-color: #dbeafe;
   color: #1d4ed8;
+}
+
+.relatedKind[data-kind="RIS"] {
+  background-color: #fef3c7;
+  color: #92400e;
 }
 
 .relatedOpen {

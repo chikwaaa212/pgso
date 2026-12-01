@@ -1,19 +1,29 @@
 "use client";
 
-import { useEffect, useMemo, useState, useTransition, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition, type FormEvent } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
   ArrowUpRight,
   Boxes,
+  CalendarDays,
   ClipboardList,
+  Coins,
   Copy,
+  FileText,
   History as HistoryIcon,
+  Info,
   Loader2,
   Lock,
+  MapPin,
   Pencil,
+  QrCode,
   Save,
   Search,
+  Tag,
+  User,
+  Wallet,
+  Wrench,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -28,16 +38,18 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { DatePicker } from "@/components/ui/date-picker";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toaster";
+import { useMasterData } from "@/hooks/use-master-data";
 import { classifyCondition } from "@/lib/reporting";
 import { patchRowInPage } from "@/lib/list-patch";
 import { updateUnifiedAsset, type AssetHistory, type EditState, type UnifiedAssetRow } from "../actions";
 import { CustomDetailSection } from "../custom-columns";
 import { AssetHistorySection } from "./asset-history";
 import { AssetUnitsList } from "@/components/personnel/AssetUnitsList";
-import styles from "../../dashboard/page.module.css";
-import assetStyles from "../page.module.css";
 import tabStyles from "../../inspections/air-section.module.css";
+import qr from "../../issues/qr-record.module.css";
+import d from "./detail.module.css";
 import { cn } from "@/lib/utils";
 
 type EditFieldType = {
@@ -50,7 +62,7 @@ type EditFieldType = {
 
 const CONDITION_OPTIONS = ["serviceable", "unserviceable"];
 
-const STATUS_OPTIONS = ["available", "retired", "in use", "maintenance"];
+const STATUS_OPTIONS = ["available", "disposed", "in use", "maintenance"];
 
 const FUEL_TYPE_OPTIONS = ["gasoline", "diesel", "electric", "hybrid"];
 
@@ -61,17 +73,17 @@ const FIELD_SECTIONS: { title: string; fields: EditFieldType[] }[] = [
       { label: "Account Code", key: "account_code", type: "text" },
       { label: "Property No. (QR)", key: "qr_code", type: "text" },
       { label: "Identifier", key: "identifier", type: "text" },
-      { label: "Account Title", key: "account_title", type: "text" },
+      { label: "Account Title", key: "account_title", type: "select" },
       { label: "Account Name", key: "account_name", type: "text" },
-      { label: "Asset Type", key: "category", type: "datalist" },
-      { label: "Article", key: "article", type: "text" },
+      { label: "Asset Type", key: "category", type: "select" },
+      { label: "Item Name", key: "article", type: "text" },
     ],
   },
   {
     title: "Item Details",
     fields: [
       { label: "Quantity", key: "quantity", type: "number" },
-      { label: "Unit", key: "unit", type: "text" },
+      { label: "Unit", key: "unit", type: "select" },
       { label: "Description", key: "description", type: "textarea" },
       { label: "Date Acquired", key: "date_acquired", type: "date" },
       { label: "Location", key: "location", type: "text" },
@@ -127,23 +139,84 @@ const FIELD_SECTIONS: { title: string; fields: EditFieldType[] }[] = [
   },
 ];
 
+/** Plain-language description + icon for each record section. */
+type SectionIcon = typeof Boxes;
+
+const SECTION_META: Record<string, { description: string; icon: SectionIcon }> = {
+  Identification: {
+    description: "Registry codes and names used on documents",
+    icon: Tag,
+  },
+  "Item Details": {
+    description: "What the item is, how many, and where it is kept",
+    icon: Boxes,
+  },
+  Financial: {
+    description: "Costs and the item's current condition and status",
+    icon: Wallet,
+  },
+  "Vehicle / Equipment Details": {
+    description: "Engine, plate, and other equipment information",
+    icon: Wrench,
+  },
+  "Funding & Documents": {
+    description: "Procurement, payment, and receiving references",
+    icon: FileText,
+  },
+  Remarks: {
+    description: "Notes recorded by personnel",
+    icon: ClipboardList,
+  },
+  System: {
+    description: "When this record was first created",
+    icon: Info,
+  },
+};
+
 const inputCls = cn(
   "w-full min-w-0 rounded-md border border-navy-200 bg-transparent px-3 py-2 text-sm text-navy-900",
   "focus-visible:border-navy-600 focus-visible:ring-navy-600/50 focus-visible:ring-[3px]",
   "disabled:cursor-not-allowed disabled:opacity-50",
 );
 
-/** 24px yellow action button used across the detail header + forms. */
+/** 32px yellow action button used across the record header + forms. */
 const ACTION_BTN = cn(
-  "inline-flex items-center justify-center h-6 gap-1.5 rounded-[4px] border border-yellow-600 bg-yellow-500 px-2.5 text-[11px] font-semibold",
-  "text-navy-900 no-underline opacity-[0.9] transition-colors hover:bg-yellow-400 hover:opacity-100",
+  "inline-flex h-8 items-center justify-center gap-1.5 rounded-[6px] border border-yellow-600 bg-yellow-500 px-3 text-xs font-semibold",
+  "text-navy-900 no-underline opacity-[0.92] transition-colors hover:bg-yellow-400 hover:opacity-100",
   "disabled:opacity-40"
 );
+
+function isBlank(value: unknown): boolean {
+  return value === null || value === undefined || String(value).trim() === "";
+}
 
 function fmtEditValue(key: string, value: unknown): string {
   if (value === null || value === undefined) return "";
   if (typeof value === "number") return String(value);
   return String(value);
+}
+
+const NUMERIC_EDIT_KEYS = new Set(["quantity", "cylinders", "total_cost", "unit_cost"]);
+
+/** Canonical form used to detect "nothing actually changed" on save. */
+function editValueKey(key: string, value: unknown): string {
+  if (value === null || value === undefined) return "";
+  const raw = typeof value === "string" ? value.trim() : String(value);
+  if (raw === "") return "";
+  if (
+    key.endsWith("_at") ||
+    key.includes("date") ||
+    key.includes("acquired") ||
+    key.includes("received")
+  ) {
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? raw : d.toISOString().slice(0, 10);
+  }
+  if (NUMERIC_EDIT_KEYS.has(key)) {
+    const n = Number(raw);
+    return Number.isNaN(n) ? raw : String(n);
+  }
+  return raw.toLowerCase();
 }
 
 function fmtDisplayValue(key: string, value: unknown): string {
@@ -175,17 +248,37 @@ function statusLabel(status: string | null): string {
 
 function statusTone(status: string | null): "ok" | "warn" | "info" {
   if (status === "available") return "ok";
-  if (status === "retired" || status === "not available") return "warn";
+  if (status === "disposed" || status === "retired" || status === "not available") return "warn";
   return "info";
+}
+
+function conditionTone(condition: string | null | undefined): "ok" | "bad" | "warn" {
+  const cls = classifyCondition(condition);
+  if (cls === "serviceable") return "ok";
+  if (cls === "unserviceable") return "bad";
+  return "warn";
+}
+
+function initials(name: string): string {
+  return name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part.charAt(0).toUpperCase())
+    .join("");
 }
 
 /**
  * Display status for the record: an asset with a holder (or no units left)
  * reads "Assigned", never "Available" — there is nothing left to issue.
  * Unserviceable equipment reads "Not available"; other non-available states
- * (maintenance/retired) are shown as stored.
+ * (maintenance/disposed) are shown as stored.
  */
 function effectiveStatus(asset: UnifiedAssetRow): string | null {
+  // An open repair ticket outranks the stored status — a later issuance
+  // may have flipped the column to "in use" while the item is still in
+  // the repair queue.
+  if (asset.open_repair) return "maintenance";
   const stored = (asset.status ?? "available").trim().toLowerCase();
   if (stored !== "available") return asset.status;
   // Unserviceable equipment is never Available — read "Not available" so the
@@ -212,12 +305,15 @@ function QrCard({ asset }: { asset: UnifiedAssetRow }) {
   };
 
   return (
-    <div className={assetStyles.qrCard}>
-      <div className={assetStyles.qrCardHead}>
-        <span className={assetStyles.qrLabel}>Scannable tag</span>
+    <div className={d.qrCard}>
+      <div className={d.qrHead}>
+        <span className={d.qrHeadLabel}>
+          <QrCode size={13} aria-hidden="true" />
+          Scannable tag
+        </span>
         <button
           type="button"
-          className={cn(ACTION_BTN, "px-2")}
+          className={cn(ACTION_BTN, "h-7 px-2")}
           onClick={() => void copyCode()}
           title="Copy property number"
         >
@@ -230,17 +326,17 @@ function QrCard({ asset }: { asset: UnifiedAssetRow }) {
         <img
           src={asset.qr_data_url}
           alt={`QR code for ${asset.account_code}`}
-          className={assetStyles.qrImgLarge}
-          width={96}
-          height={96}
+          className={d.qrImage}
+          width={120}
+          height={120}
           loading="lazy"
           decoding="async"
         />
       ) : (
-        <span className={assetStyles.qrPlaceholder}>No QR code</span>
+        <span className={d.qrPlaceholder}>No QR code</span>
       )}
-      <p className={assetStyles.qrLabel}>Scan for details + history</p>
-      <p className={assetStyles.qrValue}>{code}</p>
+      <p className={d.qrCode}>{code}</p>
+      <p className={d.qrHint}>Scan to open this record and its history</p>
     </div>
   );
 }
@@ -254,8 +350,8 @@ function DateEditField({ field, asset }: { field: EditFieldType; asset: UnifiedA
   );
 
   return (
-    <div className={assetStyles.detailField}>
-      <Label htmlFor={inputId} className={assetStyles.detailLabel}>
+    <div className={d.field}>
+      <Label htmlFor={inputId} className={d.fieldLabel}>
         {label}
       </Label>
       {readOnly ? (
@@ -321,8 +417,8 @@ function SelectEditField({
   }, [valueOverride]);
 
   return (
-    <div className={assetStyles.detailField}>
-      <Label htmlFor={inputId} className={assetStyles.detailLabel}>
+    <div className={d.field}>
+      <Label htmlFor={inputId} className={d.fieldLabel}>
         {label}
       </Label>
       <Select
@@ -388,8 +484,8 @@ function EditField({
 
   if (type === "textarea") {
     return (
-      <div className={assetStyles.detailField}>
-        <Label htmlFor={inputId} className={assetStyles.detailLabel}>
+      <div className={d.field}>
+        <Label htmlFor={inputId} className={d.fieldLabel}>
           {label}
         </Label>
         <textarea
@@ -420,8 +516,8 @@ function EditField({
   if (type === "datalist") {
     const listId = `${inputId}-options`;
     return (
-      <div className={assetStyles.detailField}>
-        <Label htmlFor={inputId} className={assetStyles.detailLabel}>
+      <div className={d.field}>
+        <Label htmlFor={inputId} className={d.fieldLabel}>
           {label}
         </Label>
         <Input
@@ -445,39 +541,72 @@ function EditField({
 
   const htmlType = type === "number" ? "number" : type === "currency" ? "number" : "text";
   const step = type === "currency" ? "0.01" : undefined;
+  // Total cost is derived from quantity × unit cost, never typed by hand.
+  const autoTotal = key === "total_cost";
 
   return (
-    <div className={assetStyles.detailField}>
-      <Label htmlFor={inputId} className={assetStyles.detailLabel}>
+    <div className={d.field}>
+      <Label htmlFor={inputId} className={d.fieldLabel}>
         {label}
       </Label>
       <Input
         {...commonProps}
         type={htmlType}
         step={step}
-        className={cn(disabled && "bg-navy-50")}
+        readOnly={autoTotal}
+        aria-readonly={autoTotal || undefined}
+        title={autoTotal ? "Calculated automatically from quantity × unit cost" : undefined}
+        className={cn((disabled || autoTotal) && "bg-navy-50", autoTotal && "cursor-default")}
       />
+      {autoTotal ? (
+        <p className={d.fieldNote}>Calculated from quantity × unit cost</p>
+      ) : null}
     </div>
   );
 }
 
-function ReadOnlyField({ field, asset }: { field: EditFieldType; asset: UnifiedAssetRow }) {
+/** A read-only label/value pair; status and condition render as pills. */
+function ReadField({ field, asset }: { field: EditFieldType; asset: UnifiedAssetRow }) {
   const { key, label } = field;
-  const statusValue = key === "status" ? effectiveStatus(asset) : null;
-  const tone = statusTone(statusValue);
-  const statusClass = assetStyles[`status${tone.charAt(0).toUpperCase() + tone.slice(1)}`];
 
-  return (
-    <div className={assetStyles.detailField}>
-      <span className={assetStyles.detailLabel}>{label}</span>
-      <span className={assetStyles.detailValue}>
-        {key === "status" ? (
-          <span className={cn(assetStyles.statusBadge, statusClass)}>
-            {statusLabel(statusValue)}
+  if (key === "status") {
+    const value = effectiveStatus(asset);
+    return (
+      <div className={d.field}>
+        <span className={d.fieldLabel}>{label}</span>
+        <span>
+          <span className={d.badge} data-tone={statusTone(value)}>
+            {statusLabel(value)}
           </span>
-        ) : (
-          fmtDisplayValue(key, asset[key])
-        )}
+        </span>
+      </div>
+    );
+  }
+
+  if (key === "condition") {
+    return (
+      <div className={d.field}>
+        <span className={d.fieldLabel}>{label}</span>
+        <span>
+          {asset.condition ? (
+            <span className={d.badge} data-tone={conditionTone(asset.condition)}>
+              {statusLabel(asset.condition)}
+            </span>
+          ) : (
+            <span className={cn(d.fieldValue, d.fieldEmpty)}>Not recorded</span>
+          )}
+        </span>
+      </div>
+    );
+  }
+
+  const display = fmtDisplayValue(key, asset[key]);
+  const blank = display === "—";
+  return (
+    <div className={d.field}>
+      <span className={d.fieldLabel}>{label}</span>
+      <span className={cn(d.fieldValue, blank && d.fieldEmpty)}>
+        {blank ? "Not recorded" : display}
       </span>
     </div>
   );
@@ -492,18 +621,53 @@ function FieldSearchEmpty({
   onClear: () => void;
 }) {
   return (
-    <div className={assetStyles.fieldSearchEmpty} role="status">
-      <p className={assetStyles.fieldSearchEmptyText}>
+    <div className={d.emptySearch} role="status">
+      <p className={d.emptySearchText}>
         No field labels match “{query.trim()}”.
       </p>
-      <button
-        type="button"
-        className={assetStyles.fieldSearchEmptyClear}
-        onClick={onClear}
-      >
+      <button type="button" className={d.emptySearchClear} onClick={onClear}>
         Clear search
       </button>
     </div>
+  );
+}
+
+/** One labelled record section (identification, costs, funding, …). */
+function RecordSection({
+  title,
+  fields,
+  asset,
+  count,
+}: {
+  title: string;
+  fields: EditFieldType[];
+  asset: UnifiedAssetRow;
+  count: number;
+}) {
+  const meta = SECTION_META[title];
+  const Icon = meta?.icon ?? Info;
+  return (
+    <section className={d.card}>
+      <div className={d.cardHead}>
+        <span className={d.cardIcon} aria-hidden="true">
+          <Icon size={15} />
+        </span>
+        <div className={d.cardTitles}>
+          <h2 className={d.cardTitle}>{title}</h2>
+          {meta?.description ? <p className={d.cardSub}>{meta.description}</p> : null}
+        </div>
+        <span className={d.cardCount}>
+          {count} {count === 1 ? "field" : "fields"}
+        </span>
+      </div>
+      <div className={d.cardBody}>
+        <div className={d.fields}>
+          {fields.map((f) => (
+            <ReadField key={f.key} field={f} asset={asset} />
+          ))}
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -531,6 +695,8 @@ export function AssetDetailEditor({
 }) {
   const { toast } = useToast();
   const nounLabel = noun.charAt(0).toUpperCase() + noun.slice(1);
+  const listHref = backHref ?? "/personnel/assets";
+  const listLabel = crumbBase ?? `${nounLabel}s`;
   const [isEditing, setIsEditing] = useState(false);
   const [tab, setTab] = useState<"information" | "history">("information");
   const [isPending, startTransition] = useTransition();
@@ -545,6 +711,74 @@ export function AssetDetailEditor({
     () => (optimistic ? ({ ...asset, ...optimistic } as UnifiedAssetRow) : asset),
     [asset, optimistic]
   );
+  // The route decides the presentation, not the source table: an asset URL
+  // always renders asset fields (even when the lot is backed by inventory),
+  // and the stocks route passes noun="stock". Stock lots have no Asset Type of
+  // their own — their title comes from Master Data → Stock titles, and the
+  // catalog-derived "category" field is hidden (the stored value is preserved
+  // on save).
+  const isStock = noun === "stock";
+
+  // Strict-mode lookups: pick titles, types, and units from active Master Data
+  // instead of retyping them, while still showing an existing value that is no
+  // longer in the catalog.
+  const master = useMasterData();
+  const accountTitleOptions = useMemo(() => {
+    const titles = new Set<string>();
+    if (displayed.account_title?.trim()) titles.add(displayed.account_title.trim());
+    if (isStock) {
+      for (const title of master.stockTitles ?? []) {
+        if (title.trim()) titles.add(title.trim());
+      }
+    } else {
+      for (const entry of master.catalog) {
+        const title = (entry.account_title ?? "").trim();
+        if (title) titles.add(title);
+      }
+    }
+    return [...titles].sort((a, b) => a.localeCompare(b));
+  }, [displayed.account_title, isStock, master.catalog, master.stockTitles]);
+  const categoryOptions = useMemo(() => {
+    const types = new Set<string>();
+    if (displayed.category?.trim()) types.add(displayed.category.trim());
+    for (const type of categories) {
+      if (type.trim()) types.add(type.trim());
+    }
+    return [...types].sort((a, b) => a.localeCompare(b));
+  }, [displayed.category, categories]);
+  const unitOptions = useMemo(() => {
+    const units = new Set<string>();
+    if (displayed.unit?.trim()) units.add(displayed.unit.trim());
+    for (const unit of master.units) {
+      if (unit.trim()) units.add(unit.trim());
+    }
+    return [...units].sort((a, b) => a.localeCompare(b));
+  }, [displayed.unit, master.units]);
+
+  // Total cost is derived: keep it in step with what is typed in Quantity and
+  // Unit Cost. The field itself is read-only (see EditField).
+  const formRef = useRef<HTMLFormElement>(null);
+  function recomputeTotalCost() {
+    const form = formRef.current;
+    if (!form) return;
+    const quantity = form.elements.namedItem("quantity") as HTMLInputElement | null;
+    const unitCost = form.elements.namedItem("unit_cost") as HTMLInputElement | null;
+    const totalCost = form.elements.namedItem("total_cost") as HTMLInputElement | null;
+    if (!quantity || !unitCost || !totalCost) return;
+    const qty = quantity.value.trim();
+    const unit = unitCost.value.trim();
+    if (qty === "" || unit === "") return;
+    const qtyNum = Number(qty);
+    const unitNum = Number(unit);
+    if (!Number.isFinite(qtyNum) || !Number.isFinite(unitNum)) return;
+    totalCost.value = String(Number((qtyNum * unitNum).toFixed(2)));
+  }
+  useEffect(() => {
+    if (!isEditing) return;
+    recomputeTotalCost();
+    // Only on open: later quantity/unit-cost edits are handled by the form's
+    // onInput handler, which avoids a re-render on every keystroke.
+  }, [isEditing]);
 
   // Live draft of the condition while editing, so Status can drop "Available"
   // the moment the item is marked unserviceable (before the server round-trip).
@@ -555,9 +789,36 @@ export function AssetDetailEditor({
   }, [asset.id, asset.condition]);
   const draftUnserviceable = classifyCondition(draftCondition) === "unserviceable";
 
-  const sections = FIELD_SECTIONS.map((s) =>
+  // Discard the live condition draft when the overlay closes so a cancelled
+  // edit never narrows the Status options on the next open.
+  const closeEditor = () => {
+    setDraftCondition(displayed.condition);
+    setIsEditing(false);
+  };
+
+  // The stock view drops the Asset Type field entirely; everything else is
+  // shared with the asset registry. `preservedFields` still submits the stored
+  // category so a hidden field is never cleared on save.
+  const baseSections = useMemo(
+    () =>
+      FIELD_SECTIONS.map((s) => ({
+        ...s,
+        fields: s.fields.filter((f) => !(isStock && f.key === "category")),
+      })),
+    [isStock]
+  );
+
+  const sections = baseSections.map((s) =>
     s.fields.map((f) => {
-      if (f.key === "category") return { ...f, options: categories };
+      if (f.key === "account_title") {
+        return { ...f, type: "select" as const, options: accountTitleOptions };
+      }
+      if (f.key === "category") {
+        return { ...f, type: "select" as const, options: categoryOptions };
+      }
+      if (f.key === "unit") {
+        return { ...f, type: "select" as const, options: unitOptions };
+      }
       // Unserviceable equipment cannot be Available — hide that option so the
       // edit form itself enforces the rule (the server enforces it too).
       if (f.key === "status" && draftUnserviceable) {
@@ -573,7 +834,7 @@ export function AssetDetailEditor({
   const [fieldQuery, setFieldQuery] = useState("");
   const fieldNeedle = fieldQuery.trim().toLowerCase();
   const fieldMatches = useMemo(() => {
-    const perSection = FIELD_SECTIONS.map((s) => {
+    const perSection = baseSections.map((s) => {
       const sectionHit =
         fieldNeedle !== "" && s.title.toLowerCase().includes(fieldNeedle);
       const hits = s.fields.map(
@@ -591,7 +852,7 @@ export function AssetDetailEditor({
       total: perSection.reduce((n, s) => n + s.matched, 0),
       active: fieldNeedle !== "",
     };
-  }, [fieldNeedle]);
+  }, [baseSections, fieldNeedle]);
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -609,6 +870,17 @@ export function AssetDetailEditor({
     const nowUnserviceable = classifyCondition(overrides.condition) === "unserviceable";
     if (nowUnserviceable && (overrides.status ?? "").toLowerCase() === "available") {
       overrides.status = "maintenance";
+    }
+    // No-op save: a form that matches the stored record must not fire a
+    // request or a success toast. Just close the editor.
+    const changed = Object.keys(overrides).some(
+      (key) =>
+        editValueKey(key, displayed[key as keyof UnifiedAssetRow]) !==
+        editValueKey(key, overrides[key])
+    );
+    if (!changed) {
+      closeEditor();
+      return;
     }
     // Optimistic-first: close the editor and paint the new values right away,
     // while the server action runs in the background. On failure the overlay
@@ -669,8 +941,6 @@ export function AssetDetailEditor({
   };
 
   const displayStatus = effectiveStatus(displayed);
-  const toneKey = statusTone(displayStatus);
-  const statusClass = assetStyles[`status${toneKey.charAt(0).toUpperCase() + toneKey.slice(1)}`];
   // Once a unit is issued the accountability record owns the quantity, unit,
   // status and end user — editing them here would desync the PAR/ICS.
   const assigned = displayStatus === "assigned";
@@ -696,10 +966,35 @@ export function AssetDetailEditor({
           : assignments.length > 1
             ? `Most recent of ${assignments.length} assignments`
             : "Assigned through PAR/ICS";
-  const facts: { label: string; value: string }[] = [
+
+  const qtyValue =
+    displayed.quantity !== null && displayed.quantity !== undefined
+      ? `${displayed.quantity}${displayed.unit ? ` ${displayed.unit}` : ""}`
+      : "—";
+  const stats = [
     {
-      label: "Record created",
-      value: fmtDisplayValue("created_at", displayed.created_at),
+      label: "On hand",
+      value: qtyValue,
+      hint: "Units available to issue",
+      icon: Boxes,
+    },
+    {
+      label: "Unit cost",
+      value: fmtDisplayValue("unit_cost", displayed.unit_cost),
+      hint: "Price per unit",
+      icon: Coins,
+    },
+    {
+      label: "Total cost",
+      value: fmtDisplayValue("total_cost", displayed.total_cost),
+      hint: "Acquisition value",
+      icon: Wallet,
+    },
+    {
+      label: "Date acquired",
+      value: fmtDisplayValue("date_acquired", displayed.date_acquired),
+      hint: "When the item was acquired",
+      icon: CalendarDays,
     },
   ];
 
@@ -714,88 +1009,159 @@ export function AssetDetailEditor({
     });
   };
 
+  const editableSections = sections.map((fields, i) => {
+    const match = fieldMatches.perSection[i];
+    return { fields, match, title: baseSections[i].title };
+  });
+
+  // The edit overlay only surfaces details this record already carries (plus
+  // status/condition, which always matter). Empty sections such as vehicle or
+  // funding blocks stay hidden instead of presenting a wall of blank inputs.
+  const editSections = editableSections
+    .filter(({ title }) => title !== "System")
+    .map(({ fields, match, title }) => {
+      const visible = fields.filter((f, idx) => {
+        if (!match.hits[idx]) return false;
+        if (fieldMatches.active) return true;
+        // Assets show their full field set so nothing is silently missing;
+        // stocks keep hiding blanks (their lot only carries a few fields).
+        if (!isStock) return true;
+        if (f.key === "status" || f.key === "condition") return true;
+        // A stock's Account Title is its key identity field — always offer the
+        // Stock titles pick-list even when the stored value is still blank.
+        if (f.key === "account_title") return true;
+        return !isBlank(displayed[f.key]);
+      });
+      return { title, fields: visible };
+    })
+    .filter(({ fields }) => fields.length > 0);
+
+  // Fields hidden from the overlay still submit their stored value so a
+  // filtered edit never clears data the user did not see.
+  const editVisibleKeys = new Set(
+    editSections.flatMap(({ fields }) => fields.map((f) => f.key))
+  );
+  const preservedFields = FIELD_SECTIONS.flatMap(({ fields }) => fields).filter(
+    (f) => !f.readOnly && !editVisibleKeys.has(f.key)
+  );
+
   return (
-    <section className={styles.section}>
-      {crumbBase ? (
-        <p className={styles.crumb}>
-          {crumbBase} / {displayed.account_code ?? displayed.id}
-        </p>
-      ) : null}
+    <section className={d.page}>
+      <nav className={d.crumbs} aria-label="Breadcrumb">
+        <Link href={listHref} className={d.crumbLink}>
+          <ArrowLeft size={13} aria-hidden="true" />
+          {listLabel}
+        </Link>
+        <span className={d.crumbSep} aria-hidden="true">/</span>
+        <span className={d.crumbCurrent}>
+          {displayed.article ?? displayed.description ?? nounLabel}
+        </span>
+      </nav>
 
       {/* ── Identity header ─────────────────────────────────────────── */}
-      <header className={assetStyles.detailHero}>
-        <div className={assetStyles.detailHeroMain}>
-          <span className={assetStyles.detailHeroIcon} aria-hidden="true">
+      <header className={d.hero}>
+        <div className={d.heroTop}>
+          <span className={d.heroIcon} aria-hidden="true">
             <Boxes size={22} />
           </span>
-          <div className={assetStyles.detailHeroText}>
-            <div className={assetStyles.detailHeroTitleRow}>
-              <h1 className={assetStyles.detailHeroTitle}>
-                {displayed.article ?? displayed.description ?? nounLabel}
-              </h1>
-              <span className={cn(assetStyles.statusBadge, statusClass)}>
-                {statusLabel(displayStatus)}
-              </span>
-            </div>
-            <div className={assetStyles.detailHeroActions}>
-              {!isEditing ? (
-                <Link href={backHref ?? "/personnel/assets"} className={ACTION_BTN}>
-                  <ArrowLeft size={13} aria-hidden="true" />
-                  Back
-                </Link>
+          <div className={d.heroText}>
+            <p className={d.eyebrow}>
+              {nounLabel} record · {displayed.account_code ?? "No account code"}
+            </p>
+            <h1 className={d.title}>
+              {displayed.article ?? displayed.description ?? nounLabel}
+            </h1>
+            <p className={d.subtitle}>
+              {!isStock && displayed.category ? (
+                <span className={d.subtitleItem}>
+                  <Tag size={12} aria-hidden="true" />
+                  {statusLabel(displayed.category)}
+                </span>
               ) : null}
-              {!readOnly &&
-                (isEditing ? (
-                  <Button type="button" variant="primary" className={ACTION_BTN} onClick={() => setIsEditing(false)}>
-                    <X size={13} aria-hidden="true" />
-                    Cancel
-                  </Button>
-                ) : isPending ? (
-                  <Button type="button" variant="primary" className={ACTION_BTN} disabled aria-busy="true">
-                    <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                    Saving…
-                  </Button>
-                ) : (
-                  <Button type="button" variant="primary" className={ACTION_BTN} onClick={() => setIsEditing(true)}>
-                    <Pencil size={13} aria-hidden="true" />
-                    Edit {noun}
-                  </Button>
-                ))}
-            </div>
+              {displayed.location ? (
+                <span className={d.subtitleItem}>
+                  <MapPin size={12} aria-hidden="true" />
+                  {displayed.location}
+                </span>
+              ) : null}
+              {displayed.account_title ? (
+                <span className={d.subtitleItem}>
+                  <ClipboardList size={12} aria-hidden="true" />
+                  {displayed.account_title}
+                </span>
+              ) : null}
+              {(isStock || !displayed.category) && !displayed.location && !displayed.account_title ? (
+                <span className={d.subtitleItem}>
+                  <Info size={12} aria-hidden="true" />
+                  No extra details recorded yet
+                </span>
+              ) : null}
+            </p>
+          </div>
+
+          <div className={d.heroActions}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-8 gap-1.5 text-xs"
+              onClick={openHistory}
+            >
+              <HistoryIcon size={13} aria-hidden="true" />
+              History
+              {historyCount > 0 ? (
+                <span className="rounded-full bg-navy-100 px-1.5 text-[10px] font-bold">
+                  {historyCount}
+                </span>
+              ) : null}
+            </Button>
+            {!readOnly ? (
+              <Button
+                type="button"
+                variant="primary"
+                className={ACTION_BTN}
+                onClick={() => setIsEditing(true)}
+              >
+                <Pencil size={13} aria-hidden="true" />
+                Edit {noun}
+              </Button>
+            ) : null}
           </div>
         </div>
 
-        <dl className={assetStyles.detailStats}>
-          {[
-            { label: "Code", value: displayed.account_code },
-            {
-              label: "Type",
-              value: displayed.category ? statusLabel(displayed.category) : null,
-            },
-            {
-              label: "Quantity",
-              value:
-                displayed.quantity !== null && displayed.quantity !== undefined
-                  ? `${displayed.quantity}${displayed.unit ? ` ${displayed.unit}` : ""}`
-                  : null,
-            },
-            { label: "Property", value: displayed.qr_code },
-          ].map((stat) => (
-            <div key={stat.label} className={assetStyles.detailStat}>
-              <dt className={assetStyles.detailStatLabel}>{stat.label}</dt>
-              <dd
-                className={assetStyles.detailStatValue}
-                title={stat.value ?? undefined}
-              >
-                {stat.value ?? "—"}
-              </dd>
-            </div>
-          ))}
-        </dl>
+        <div className={d.badgeRow}>
+          <span className={d.badge} data-tone={statusTone(displayStatus)}>
+            <Info size={12} aria-hidden="true" />
+            {statusLabel(displayStatus)}
+          </span>
+          <span className={d.badge} data-tone={displayed.condition ? conditionTone(displayed.condition) : "neutral"}>
+            <Wrench size={12} aria-hidden="true" />
+            {displayed.condition ? statusLabel(displayed.condition) : "Condition not recorded"}
+          </span>
+        </div>
       </header>
 
-      {/* ── Tabs ────────────────────────────────────────────────────── */}
-      <div className={assetStyles.detailTabsBar}>
+      {/* ── Key numbers ─────────────────────────────────────────────── */}
+      <div className={d.statGrid}>
+        {stats.map((stat) => {
+          const Icon = stat.icon;
+          return (
+            <div key={stat.label} className={d.statCard}>
+              <span className={d.statIcon} aria-hidden="true">
+                <Icon size={17} />
+              </span>
+              <div className={d.statBody}>
+                <span className={d.statLabel}>{stat.label}</span>
+                <span className={d.statValue}>{stat.value}</span>
+                <span className={d.statHint}>{stat.hint}</span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* ── Tabs + field search ─────────────────────────────────────── */}
+      <div className={d.toolbar}>
         <div className={tabStyles.tabs} role="tablist" aria-label={`${nounLabel} sections`}>
           <button
             type="button"
@@ -814,45 +1180,34 @@ export function AssetDetailEditor({
             aria-selected={tab === "history"}
             data-active={tab === "history"}
             className={tabStyles.tab}
-            disabled={isEditing}
-            title={isEditing ? "Save or cancel your edits first" : undefined}
             onClick={() => setTab("history")}
           >
             <HistoryIcon size={13} aria-hidden="true" className="mr-1.5" />
             History
-            <span className={assetStyles.tabCount}>{historyCount}</span>
+            <span className={d.tabCount}>{historyCount}</span>
           </button>
         </div>
-        <div className={assetStyles.tabTools}>
+        <div className={d.toolbarTools}>
           {fieldMatches.active && tab === "information" ? (
-            <span className={assetStyles.tabMeta}>
-              {fieldMatches.total} field{fieldMatches.total === 1 ? "" : "s"}{" "}
-              match “{fieldQuery.trim()}”
-            </span>
-          ) : isEditing ? (
-            <span className={assetStyles.tabMeta}>
-              Editing — changes apply to every record view
+            <span className={d.toolbarMeta}>
+              {fieldMatches.total} field{fieldMatches.total === 1 ? "" : "s"} match “{fieldQuery.trim()}”
             </span>
           ) : null}
           {tab === "information" ? (
-            <div className={assetStyles.fieldSearch}>
-              <Search
-                size={13}
-                className={assetStyles.fieldSearchIcon}
-                aria-hidden="true"
-              />
+            <div className={d.fieldSearch}>
+              <Search size={13} className={d.fieldSearchIcon} aria-hidden="true" />
               <Input
                 type="search"
                 value={fieldQuery}
                 onChange={(e) => setFieldQuery(e.target.value)}
                 placeholder="Find a field — e.g. supplier, cost, plate…"
                 aria-label={`Search ${noun} fields by label`}
-                className={assetStyles.fieldSearchInput}
+                className={d.fieldSearchInput}
               />
               {fieldQuery !== "" ? (
                 <button
                   type="button"
-                  className={assetStyles.fieldSearchClear}
+                  className={d.fieldSearchClear}
                   onClick={() => setFieldQuery("")}
                   aria-label="Clear field search"
                 >
@@ -865,222 +1220,317 @@ export function AssetDetailEditor({
       </div>
 
       {tab === "history" ? (
-        <div id="asset-history" className={assetStyles.tabPanel}>
+        <div id="asset-history">
           {history ? (
             <AssetHistorySection asset={displayed} history={history} embedded noun={noun} />
           ) : (
-            <Card className={styles.panel}>
-              <p className={styles.panelSub}>No history available for this {noun}.</p>
+            <Card className={d.card}>
+              <div className={d.cardBody}>
+                <p className={d.cardSub}>No history available for this {noun}.</p>
+              </div>
             </Card>
           )}
         </div>
       ) : (
-        <Card className={cn(styles.panel, assetStyles.detailPanel)}>
-          {isEditing ? (
-            <>
-              <form id="asset-edit-form" onSubmit={handleSubmit}>
-                <input type="hidden" name="id" value={asset.id} />
-                <input type="hidden" name="source" value={asset.source} />
-                {assigned ? (
-                  <p className={assetStyles.lockNotice}>
-                    <Lock size={13} aria-hidden="true" />
-                    <span>
-                      This item is <strong>assigned</strong>. Quantity, unit,
-                      status, and end user are locked to the issued PAR/ICS and
-                      cannot be edited here.
-                    </span>
-                  </p>
+        /* ── Read mode: main facts + action rail ───────────────────── */
+        <div className={d.layout}>
+          <div className={d.main}>
+            <div className={d.holderCard}>
+              <span
+                className={cn(d.holderAvatar, !holderName && d.holderAvatarEmpty)}
+                aria-hidden="true"
+              >
+                {holderName ? initials(holderName) : <User size={16} />}
+              </span>
+              <div className={d.holderText}>
+                <span className={d.holderKicker}>Accountability</span>
+                <span className={d.holderName}>
+                  {holderName ?? "Not assigned"}
+                </span>
+                <span className={d.holderNote}>
+                  {holderName
+                    ? (holderNote ?? "Assigned through PAR/ICS")
+                    : "No employee currently holds this item."}
+                </span>
+              </div>
+              <button type="button" className={ACTION_BTN} onClick={openHistory}>
+                <HistoryIcon size={13} aria-hidden="true" />
+                View history
+                {historyCount > 0 ? (
+                  <span className="rounded-full bg-navy-900/10 px-1.5 text-[10px] font-bold">
+                    {historyCount}
+                  </span>
                 ) : null}
-                {fieldMatches.active && fieldMatches.total === 0 ? (
-                  <FieldSearchEmpty
-                    query={fieldQuery}
-                    onClear={() => setFieldQuery("")}
-                  />
+              </button>
+            </div>
+
+            {fieldMatches.active && fieldMatches.total === 0 ? (
+              <Card className={d.card}>
+                <FieldSearchEmpty query={fieldQuery} onClear={() => setFieldQuery("")} />
+              </Card>
+            ) : null}
+
+            {editableSections.map(({ fields, match, title }) => {
+              // Skip the System block here — "created" lives in the rail —
+              // unless the reader is actively searching for it.
+              if ((title === "System" && !fieldMatches.active) || match.matched === 0) return null;
+              const visible = fields.filter((f, idx) => {
+                if (!match.hits[idx]) return false;
+                if (fieldMatches.active) return true;
+                // Asset rows list every field (blank ones read "Not
+                // recorded"); stock rows keep hiding blanks.
+                if (!isStock) return true;
+                return (
+                  f.key === "status" ||
+                  f.key === "condition" ||
+                  f.key === "account_title" ||
+                  !isBlank(displayed[f.key])
+                );
+              });
+              if (visible.length === 0) return null;
+              return (
+                <RecordSection
+                  key={title}
+                  title={title}
+                  fields={visible}
+                  asset={displayed}
+                  count={visible.length}
+                />
+              );
+            })}
+
+            <CustomDetailSection
+              row={displayed}
+              readOnly={readOnly}
+              searchNeedle={fieldQuery}
+            />
+          </div>
+
+          <aside className={d.rail}>
+            <QrCard asset={displayed} />
+
+            <div className={d.unitCard}>
+              <div className={d.unitHead}>
+                <span className={d.cardIcon} aria-hidden="true">
+                  <Tag size={14} />
+                </span>
+                <span className={d.unitTitle}>Per-piece tags</span>
+              </div>
+              <div className={d.unitBody}>
+                <AssetUnitsList
+                  recordId={displayed.id}
+                  fallbackQr={displayed.qr_data_url}
+                  fallbackCode={displayed.qr_code ?? displayed.account_code}
+                />
+              </div>
+            </div>
+
+            <div className={d.card}>
+              <div className={d.cardHead}>
+                <span className={d.cardIcon} aria-hidden="true">
+                  <ArrowUpRight size={14} />
+                </span>
+                <div className={d.cardTitles}>
+                  <h2 className={d.cardTitle}>Quick actions</h2>
+                </div>
+              </div>
+              <div className={d.quickList}>
+                <button type="button" className={d.quickItem} onClick={openHistory}>
+                  <HistoryIcon size={14} aria-hidden="true" />
+                  View history
+                  {historyCount > 0 ? (
+                    <span className={d.quickCount}>{historyCount}</span>
+                  ) : null}
+                </button>
+                {!readOnly ? (
+                  <button
+                    type="button"
+                    className={d.quickItem}
+                    onClick={() => setIsEditing(true)}
+                  >
+                    <Pencil size={14} aria-hidden="true" />
+                    Edit {noun}
+                  </button>
                 ) : null}
-                {sections.map((fields, i) => {
-                  const match = fieldMatches.perSection[i];
-                  return (
-                    <div
-                      key={i}
-                      className="mb-6 last:mb-0"
-                      hidden={match.matched === 0}
-                    >
-                      <h3 className={assetStyles.sectionTitle}>
-                        {FIELD_SECTIONS[i].title}
-                      </h3>
-                      <div className={assetStyles.detailFields}>
-                        {fields.map((f, idx) => (
-                          <div
+                <Link href={listHref} className={d.quickItem}>
+                  <ArrowLeft size={14} aria-hidden="true" />
+                  Back to {listLabel}
+                </Link>
+                <div className={d.quickItem} aria-hidden="true">
+                  <Info size={14} />
+                  <span className={d.fieldNote}>
+                    Created {fmtDisplayValue("created_at", displayed.created_at)}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* ── Edit overlay: same record sheet as the Issues dialog ───── */}
+      <Dialog
+        open={isEditing}
+        onOpenChange={(open) => {
+          if (!open) closeEditor();
+        }}
+      >
+        <DialogContent className={cn(qr.dialogWide, "sm:max-w-3xl")} showCloseButton={false}>
+          <DialogTitle className="sr-only">Edit {noun}</DialogTitle>
+          <article className={qr.record}>
+            <header className={qr.header}>
+              <div className={qr.headerBar}>
+                <span className={qr.docTag}>EDIT</span>
+                <span className={qr.docNo}>
+                  {displayed.account_code ?? displayed.qr_code ?? "No account code"}
+                </span>
+                <button
+                  type="button"
+                  className={qr.closeBtn}
+                  onClick={closeEditor}
+                  aria-label="Close"
+                  title="Close"
+                >
+                  <X size={16} aria-hidden="true" />
+                </button>
+              </div>
+              <h2 className={qr.headerTitle}>Edit {noun}</h2>
+              <p className={qr.headerSub}>
+                <strong>{displayed.article ?? displayed.description ?? nounLabel}</strong> ·
+                only the details already recorded on this {noun} are shown.
+              </p>
+            </header>
+
+            <form
+              id="asset-edit-form"
+              ref={formRef}
+              onSubmit={handleSubmit}
+              onInput={recomputeTotalCost}
+              className={d.editOverlayBody}
+            >
+              <input type="hidden" name="id" value={asset.id} />
+              <input type="hidden" name="source" value={isStock ? "stock" : asset.source} />
+              {preservedFields.map((f) => (
+                <input
+                  key={f.key}
+                  type="hidden"
+                  name={f.key}
+                  value={fmtEditValue(f.key, displayed[f.key])}
+                />
+              ))}
+
+              {assigned ? (
+                <p className={d.lockNotice}>
+                  <Lock size={14} aria-hidden="true" />
+                  <span>
+                    This item is <strong>assigned</strong>. Quantity, unit, status,
+                    and end user are locked to the issued PAR/ICS and cannot be
+                    edited here.
+                  </span>
+                </p>
+              ) : null}
+
+              {fieldMatches.active && fieldMatches.total === 0 ? (
+                <FieldSearchEmpty query={fieldQuery} onClear={() => setFieldQuery("")} />
+              ) : null}
+
+              {editSections.map(({ title, fields }) => {
+                const meta = SECTION_META[title];
+                const Icon = meta?.icon ?? Info;
+                return (
+                  <section key={title} className={d.card}>
+                    <div className={d.cardHead}>
+                      <span className={d.cardIcon} aria-hidden="true">
+                        <Icon size={15} />
+                      </span>
+                      <div className={d.cardTitles}>
+                        <h2 className={d.cardTitle}>{title}</h2>
+                        {meta?.description ? (
+                          <p className={d.cardSub}>{meta.description}</p>
+                        ) : null}
+                      </div>
+                    </div>
+                    <div className={d.cardBody}>
+                      <div className={d.editFields}>
+                        {fields.map((f) => (
+                          <EditField
                             key={f.key}
-                            style={
-                              match.hits[idx]
-                                ? { display: "contents" }
-                                : { display: "none" }
+                            field={f}
+                            asset={displayed}
+                            disabled={lockField(f.key)}
+                            noun={noun}
+                            onSelectChange={
+                              f.key === "condition"
+                                ? (value) => setDraftCondition(value ?? null)
+                                : undefined
                             }
-                          >
-                            <EditField
-                              field={f}
-                              asset={displayed}
-                              disabled={lockField(f.key)}
-                              noun={noun}
-                              onSelectChange={
-                                f.key === "condition"
-                                  ? (value) => setDraftCondition(value ?? null)
-                                  : undefined
-                              }
-                              selectValueOverride={
-                                f.key === "status" &&
-                                draftUnserviceable &&
-                                (displayed.status ?? "").trim().toLowerCase() === "available"
-                                  ? "maintenance"
-                                  : undefined
-                              }
-                            />
-                          </div>
+                            selectValueOverride={
+                              f.key === "status" &&
+                              draftUnserviceable &&
+                              (displayed.status ?? "").trim().toLowerCase() === "available"
+                                ? "maintenance"
+                                : undefined
+                            }
+                          />
                         ))}
                       </div>
                     </div>
-                  );
-                })}
-              </form>
-              <div className="mt-6">
-                <CustomDetailSection row={displayed} readOnly={readOnly} editMode searchNeedle={fieldQuery} />
-              </div>
-              <div className={assetStyles.editActions}>
-                <Button type="button" variant="outline" className={ACTION_BTN} onClick={() => setIsEditing(false)}>
-                  <X size={13} aria-hidden="true" />
-                  Cancel
-                </Button>
-                <Button
+                  </section>
+                );
+              })}
+
+              <section className={d.card}>
+                <div className={d.cardBody}>
+                  <CustomDetailSection
+                    row={displayed}
+                    readOnly={readOnly}
+                    editMode
+                    searchNeedle={fieldQuery}
+                  />
+                </div>
+              </section>
+            </form>
+
+            <footer className={qr.footer}>
+              <p className={qr.note}>
+                <Info size={15} aria-hidden="true" />
+                <span>
+                  Blank sections are hidden so existing {noun} details are never
+                  overwritten. Changes apply to every record view.
+                </span>
+              </p>
+              <div className={qr.actions}>
+                <button
+                  type="button"
+                  className={qr.btnOutline}
+                  onClick={closeEditor}
+                >
+                  <X size={14} aria-hidden="true" /> Cancel
+                </button>
+                <button
                   type="submit"
                   form="asset-edit-form"
-                  variant="primary"
+                  className={qr.btnPrimary}
                   disabled={isPending}
                   aria-busy={isPending}
-                  className={ACTION_BTN}
                 >
                   {isPending ? (
                     <>
-                      <Loader2 className="size-3.5 animate-spin" />
+                      <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
                       Saving…
                     </>
                   ) : (
                     <>
-                      <Save size={13} aria-hidden="true" />
+                      <Save size={14} aria-hidden="true" />
                       Save changes
                     </>
                   )}
-                </Button>
-              </div>
-            </>
-          ) : (
-            <div className={assetStyles.infoLayout}>
-              <aside className={assetStyles.infoAside}>
-                <QrCard asset={displayed} />
-                <div className={assetStyles.qrCard}>
-                  <div className={assetStyles.qrCardHead}>
-                    <span className={assetStyles.qrLabel}>Per-piece tags</span>
-                  </div>
-                  <AssetUnitsList
-                    recordId={displayed.id}
-                    fallbackQr={displayed.qr_data_url}
-                    fallbackCode={displayed.qr_code ?? displayed.account_code}
-                  />
-                </div>
-              </aside>
-
-              <div className={assetStyles.infoMain}>
-                <button
-                  type="button"
-                  className={assetStyles.factsBanner}
-                  onClick={openHistory}
-                  aria-label="View assignment history"
-                >
-                  <span className={assetStyles.factsBannerMain}>
-                    <span className={assetStyles.factsKicker}>
-                      Accountability
-                    </span>
-                    {holderName ? (
-                      <>
-                        <span className={assetStyles.factsHolder}>
-                          {holderName}
-                        </span>
-                        {holderNote ? (
-                          <span className={assetStyles.factsHolderNote}>
-                            {holderNote}
-                          </span>
-                        ) : null}
-                      </>
-                    ) : null}
-                  </span>
-
-                  <span className={assetStyles.factsBannerMeta}>
-                    {facts.map((fact) => (
-                      <span key={fact.label} className={assetStyles.factsMetaItem}>
-                        <span className={assetStyles.factsMetaLabel}>
-                          {fact.label}
-                        </span>
-                        <span className={assetStyles.factsMetaValue}>
-                          {fact.value}
-                        </span>
-                      </span>
-                    ))}
-                  </span>
-
-                  <span className={assetStyles.factsBannerCta}>
-                    <HistoryIcon size={13} aria-hidden="true" />
-                    View history
-                    {historyCount > 0 ? (
-                      <span className={assetStyles.factsCtaCount}>
-                        {historyCount}
-                      </span>
-                    ) : null}
-                    <ArrowUpRight size={12} aria-hidden="true" />
-                  </span>
                 </button>
-
-                {fieldMatches.active && fieldMatches.total === 0 ? (
-                  <FieldSearchEmpty
-                    query={fieldQuery}
-                    onClear={() => setFieldQuery("")}
-                  />
-                ) : null}
-                {sections.map((fields, i) => {
-                  const match = fieldMatches.perSection[i];
-                  if (match.matched === 0) return null;
-                  return (
-                    <section key={i} className={assetStyles.infoSection}>
-                      <div className={assetStyles.infoSectionHead}>
-                        <h2 className={assetStyles.infoSectionTitle}>
-                          {FIELD_SECTIONS[i].title}
-                        </h2>
-                        <span className={assetStyles.infoSectionCount}>
-                          {fieldMatches.active
-                            ? `${match.matched} of ${match.total}`
-                            : match.total}{" "}
-                          {match.total === 1 ? "field" : "fields"}
-                        </span>
-                      </div>
-                      <div className={assetStyles.detailFields}>
-                        {fields.map((f, idx) =>
-                          match.hits[idx] ? (
-                            <ReadOnlyField key={f.key} field={f} asset={displayed} />
-                          ) : null
-                        )}
-                      </div>
-                    </section>
-                  );
-                })}
-                <CustomDetailSection
-                  row={displayed}
-                  readOnly={readOnly}
-                  searchNeedle={fieldQuery}
-                />
               </div>
-            </div>
-          )}
-        </Card>
-      )}
+            </footer>
+          </article>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

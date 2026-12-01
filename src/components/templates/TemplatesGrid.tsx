@@ -20,6 +20,7 @@ const ICONS: Record<TemplateEntry["id"], IconComponent> = {
   "asset-import": Package,
   "catalog-import": Landmark,
   "air-blank": ClipboardList,
+  "ris-form": FileText,
   "par-form": FileText,
   "ics-form": FileText,
   "sample-header": Table,

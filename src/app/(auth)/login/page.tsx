@@ -143,13 +143,8 @@ export default function LoginPage() {
 
           {state?.needsVerification && state?.email && (
             <p className={styles.notice} role="status">
-              <Link
-                href={`/signup?step=code&email=${encodeURIComponent(state.email)}`}
-                className={styles.link}
-              >
-                Enter your verification code
-              </Link>{' '}
-              to finish verifying {state.email}, then sign in.
+              Your email is not verified. Contact your administrator to activate
+              your account.
             </p>
           )}
 
@@ -163,9 +158,6 @@ export default function LoginPage() {
               <span className={styles.checkmark}>&#10003;</span>
               <span className={styles.rememberLabel}>Remember me</span>
             </label>
-            <span className={styles.forgotLink} title="Contact your administrator to reset your password">
-              Forgot your password?
-            </span>
           </div>
 
           <SubmitButton variant="primary" className={styles.submitButton} pendingLabel="Signing in…">

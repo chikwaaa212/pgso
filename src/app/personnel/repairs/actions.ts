@@ -16,6 +16,8 @@ import prisma from '@/lib/prisma'
 import { writeAuditLog } from '@/lib/audit'
 import { getPersonnelScope, requirePersonnelScope } from '@/lib/personnel-scope'
 import { normalizeCustomBag } from '@/lib/custom-bag'
+import { isDisposedAssetStatus } from '@/lib/asset-condition'
+import { assetStateForRepair } from '@/lib/repair-asset-state'
 import { REPAIR_STATUSES, type RepairStatus } from './repair-types'
 
 export interface RepairRow {
@@ -533,6 +535,53 @@ export async function getRepairFormOptions(
   })
 }
 
+/**
+ * Keep the registry status in step with a ticket's lifecycle. Repair logging
+ * already marks the item out of service (maintenance + unserviceable); this
+ * closes the loop when the ticket is completed or reopened:
+ * - pending / in_progress → Maintenance + Unserviceable
+ * - completed → back in service (Available, or In use when still held)
+ * Disposed records stay terminal. Best-effort — a stale registry status must
+ * never block the ticket write itself.
+ */
+async function syncAssetForRepairStatus(repairId: string, status: string) {
+  try {
+    const ticket = await prisma.repair.findUnique({
+      where: { id: repairId },
+      select: { asset_id: true },
+    })
+    // Not a registered asset (stock lot) — nothing to do.
+    if (!ticket?.asset_id) return
+    const asset = await prisma.asset.findUnique({
+      where: { id: ticket.asset_id },
+      select: { id: true, status: true, assigned_to: true },
+    })
+    if (!asset) return
+    const open =
+      status === 'completed'
+        ? await prisma.repair.count({
+            where: {
+              asset_id: asset.id,
+              id: { not: repairId },
+              status: { in: ['pending', 'in_progress'] },
+            },
+          })
+        : 0
+    const next = assetStateForRepair({
+      status,
+      assetStatus: asset.status,
+      assignedTo: asset.assigned_to,
+      otherOpenTickets: open,
+    })
+    if (!next) return
+    await prisma.asset
+      .update({ where: { id: asset.id }, data: next })
+      .catch(() => null)
+  } catch (e) {
+    console.error('[syncAssetForRepairStatus]', e)
+  }
+}
+
 export interface RepairState {
   success?: boolean
   error?: string
@@ -586,7 +635,7 @@ export async function createRepair(
     // logged. Non-UUID input throws inside Prisma — treat as "not found".
     const [asset, stockItem, employee] = await Promise.all([
       prisma.asset
-        .findUnique({ where: { id: assetId }, select: { id: true } })
+        .findUnique({ where: { id: assetId }, select: { id: true, status: true } })
         .catch(() => null),
       prisma.inventoryItem
         .findUnique({ where: { id: assetId }, select: { id: true } })
@@ -600,6 +649,17 @@ export async function createRepair(
       return { error: 'That item is no longer available. Pick another one.' }
     if (!employee)
       return { error: 'That employee is no longer available. Pick another one.' }
+
+    // Logging a repair takes the item out of service while the ticket is open.
+    // Disposed records stay terminal — a repair never resurrects them.
+    if (asset && !isDisposedAssetStatus(asset.status)) {
+      await prisma.asset
+        .update({
+          where: { id: assetId },
+          data: { status: 'maintenance', condition: 'unserviceable' },
+        })
+        .catch(() => null)
+    }
 
     // Raw insert carries created_by even when the generated client predates migration 16.
     try {
@@ -651,8 +711,9 @@ export async function createRepair(
   // immediate refetch wins the race, serves pre-write rows, and re-caches
   // them as fresh (same pattern as requests / deliveries writes).
   const { bustPersonnelScopes } = await import('@/lib/personnel-cache')
-  await bustPersonnelScopes(['repairs', 'dashboard', 'documents'])
+  await bustPersonnelScopes(['repairs', 'dashboard', 'documents', 'assets', 'inventory'])
   revalidatePath('/personnel/repairs')
+  revalidatePath('/personnel/assets')
   revalidatePath('/personnel/dashboard')
   return { success: true }
 }
@@ -729,6 +790,8 @@ export async function updateRepair(
         status: input.status,
       },
     })
+    // Completing returns the item to service; reopening takes it out again.
+    await syncAssetForRepairStatus(id, input.status)
   } catch (e) {
     console.error('[updateRepair]', e)
     return { error: 'Failed to update the repair. Please try again.' }
@@ -809,6 +872,8 @@ export async function setRepairStatus(
         }
     }
     await prisma.repair.update({ where: { id }, data: { status } })
+    // Completing returns the item to service; reopening takes it out again.
+    await syncAssetForRepairStatus(id, status)
   } catch (e) {
     console.error('[setRepairStatus]', e)
     return { error: 'Failed to update the repair status.' }

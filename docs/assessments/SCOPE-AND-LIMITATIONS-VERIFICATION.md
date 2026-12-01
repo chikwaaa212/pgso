@@ -120,7 +120,7 @@ The `Asset` model stores `assigned_to`, `end_user`, `condition`, `location`, and
 Evidence:
 - `prisma/schema.prisma` — `Asset` fields `condition`, `location`, `assigned_to`, `end_user`, `status`, `date_acquired`, `date_received`, `unit_cost`, `total_cost`.
 - `src/app/personnel/assets/[id]/asset-history.tsx`: history section combining issuance documents (PAR/ICS), repairs, and requests.
-- `src/app/personnel/assets/[id]/AssetDetailEditor.tsx`: editable condition, location, status; status options `available`, `in use`, `maintenance`, `retired`.
+- `src/app/personnel/assets/[id]/AssetDetailEditor.tsx`: editable condition, location, status; status options `available`, `in use`, `maintenance`, `disposed`.
 - `src/lib/audit.ts` usage in asset create/update: before/after audit entries with actor and timestamp.
 
 This bullet is fully supported by the schema and UI.
@@ -144,7 +144,7 @@ Evidence:
 - `src/app/personnel/requests/actions.ts` lines ~1044–1213: approval path and automatic repair-ticket creation on approved repair requests.
 
 What does **not** exist:
-- **Archived-assets view.** Employees cannot browse previously held, retired, or returned assets. There is a `retired` status in the asset administration side, but no employee-facing archive. The claim "view assigned and archived assets" should be reduced to "view currently assigned assets."
+- **Archived-assets view.** Employees cannot browse previously held, disposed, or returned assets. There is a `disposed` status in the asset administration side, but no employee-facing archive. The claim "view assigned and archived assets" should be reduced to "view currently assigned assets."
 
 ---
 
@@ -195,7 +195,7 @@ What exists:
 - **Inventory status and low stock:** reorder thresholds drive `out`, `critical`, `low`, `ok`, and `no threshold` classifications, plus counts and a stock-health gauge.
 - **Workflow status:** request, repair, asset, and document distributions.
 - **Repairs:** status mix, technician assignment, and throughput insights.
-- **Asset conditions/status:** available, in use, maintenance, retired distribution.
+- **Asset conditions/status:** available, in use, maintenance, disposed distribution.
 - **Issuance volume:** the last six months of PAR/ICS issuances, plus issuance mix by type.
 - **Quarterly view:** the PPMP analytics pipeline computes a quarterly calendar and per-quarter figures.
 
@@ -235,7 +235,7 @@ Evidence:
 - `src/app/personnel/ppmp/planning/planning-view.tsx` lines 70–177: "Most recommended for budget planning" ranking.
 
 What does **not** exist:
-- **Repair-or-dispose recommendations for damaged assets.** Repairs are tracked, and the dashboard's free-text insight can mention disposal for retired assets, but there is no rule that evaluates repair history/cost against asset value to recommend repair vs. disposal.
+- **Repair-or-dispose recommendations for damaged assets.** Repairs are tracked, and the dashboard's free-text insight can mention disposal for disposed assets, but there is no rule that evaluates repair history/cost against asset value to recommend repair vs. disposal.
 - **Reassignment of underutilized assets.** No utilization computation (idle days, assignment duration, usage frequency) and therefore no reassignment recommendation.
 - Recommendations are **advisory only** — this is deliberate and should be presented as a strength: the system never approves, rejects, or accuses automatically.
 

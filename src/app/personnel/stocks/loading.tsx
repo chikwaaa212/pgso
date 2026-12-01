@@ -4,7 +4,7 @@ import styles from './page.module.css'
 
 /**
  * Stocks skeleton — mirrors the loaded ledger exactly: same header copy,
- * summary tiles, toolbar controls, 8 columns, 10 rows, and footer.
+ * toolbar controls, 8 columns, 10 rows, and footer.
  */
 
 const HEADERS: Array<{ label: string; numeric?: boolean }> = [
@@ -17,12 +17,6 @@ const HEADERS: Array<{ label: string; numeric?: boolean }> = [
   { label: 'Location' },
   { label: 'Status' },
 ]
-
-const SUMMARY = [
-  { label: 'Items in the ledger', meta: 'Distinct items with stock records' },
-  { label: 'Units on hand', meta: 'Total quantity across all items' },
-  { label: 'Needs replenishment', meta: 'Reorder point summary' },
-] as const
 
 function Bar({ className }: { className: string }) {
   return (
@@ -52,24 +46,8 @@ export default function InventoryLoading() {
       <header className={styles.header}>
         <div>
           <h1 className={styles.title}>Stocks</h1>
-          <p className={styles.subtitle}>
-            Inventory is filled automatically by passed inspections.
-          </p>
         </div>
       </header>
-
-      <div className={styles.summary} aria-hidden="true">
-        {SUMMARY.map((tile) => (
-          <div key={tile.label} className={styles.summaryCard}>
-            <span className={`${styles.skeletonIcon} animate-pulse`} />
-            <div className={styles.summaryBody}>
-              <p className={styles.summaryLabel}>{tile.label}</p>
-              <Bar className="mt-1 h-6 w-16" />
-              <p className={styles.summaryMeta}>{tile.meta}</p>
-            </div>
-          </div>
-        ))}
-      </div>
 
       <Card className={styles.panel}>
         <div className={styles.toolbar} aria-hidden="true">

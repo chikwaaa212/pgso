@@ -17,6 +17,7 @@ import {
 import { logout } from "@/app/(auth)/auth";
 import { broadcastLogout } from "@/components/ClientCacheManager";
 import { navPrefetchProps } from "@/lib/nav-prefetch";
+import { useUnreadDocuments } from "@/hooks/use-unread-documents";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { useToast } from "@/components/ui/toaster";
 // Supabase-backed dialog is only needed once the account menu is opened, so
@@ -63,12 +64,15 @@ export function SuperAdminNavbar({
   const [editNameOpen, setEditNameOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
 
+  // Mobile sheet mirrors the desktop rail: unread Documents badge falls as
+  // receipts are opened.
+  const unreadDocuments = useUnreadDocuments(totalDocuments);
   const { dashboard, groups } = buildSuperAdminNav({
     pendingAccounts,
     pendingInspections,
     pendingRequests,
     pendingRepairs,
-    totalDocuments,
+    totalDocuments: unreadDocuments,
   });
 
   const isActive = (href: string) =>

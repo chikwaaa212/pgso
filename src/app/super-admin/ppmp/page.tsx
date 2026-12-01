@@ -1,6 +1,6 @@
 /**
- * Super Admin mirror of the personnel PPMP landing page — planning itself.
- * Middleware restricts /personnel/* to pgso_personnel and /super-admin/* to
- * super_admin, so this re-export is the admin door to the same screen.
+ * Super Admin door to the same system-data PPMP plan builder. Middleware keeps
+ * /personnel/* and /super-admin/* separate, so this re-export is the admin
+ * route; the builder widens scope and shows an office selector for admins.
  */
-export { default } from "./planning/page";
+export { default, metadata } from "@/app/personnel/ppmp/page";

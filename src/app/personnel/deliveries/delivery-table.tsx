@@ -275,7 +275,8 @@ export function DeliveryTable({
 
   return (
     <div className="flex min-h-[260px] flex-col">
-      <div className="mb-3 flex justify-end">
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <LogDeliveryModal />
         <input
           type="search"
           value={query}
@@ -293,8 +294,9 @@ export function DeliveryTable({
         rows.length === 0 && pendingRows.length === 0 && !q ? (
           <div className={cn(styles.emptyState, "flex-1")}>
             <div className={styles.emptyCard}>
-              <p className={styles.emptyCardText}>No deliveries logged yet.</p>
-              <LogDeliveryModal />
+              <p className={styles.emptyCardText}>
+                No deliveries logged yet. Use “Log delivery” above to add one.
+              </p>
             </div>
           </div>
         ) : (

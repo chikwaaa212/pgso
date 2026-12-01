@@ -12,15 +12,24 @@ import stockStyles from "../stocks/page.module.css";
  * pulse placeholders sized to the real cells.
  */
 
-type ColKind = "code" | "type" | "item" | "qty" | "availability" | "status" | "actions";
+type ColKind =
+  | "code"
+  | "item"
+  | "qty"
+  | "availability"
+  | "assignee"
+  | "status"
+  | "qr"
+  | "actions";
 
 const HEADERS: { label: string; className: string; kind: ColKind }[] = [
   { label: "Account Code", className: assetStyles.cCode, kind: "code" },
-  { label: "Type", className: assetStyles.cType, kind: "type" },
   { label: "Asset Title", className: assetStyles.cTitle, kind: "item" },
   { label: "Qty Available", className: assetStyles.cQty, kind: "qty" },
-  { label: "Availability", className: assetStyles.cAvailability, kind: "availability" },
+  { label: "Condition", className: assetStyles.cAvailability, kind: "availability" },
+  { label: "Assigned to", className: assetStyles.cAssignee, kind: "assignee" },
   { label: "Status", className: assetStyles.cStatus, kind: "status" },
+  { label: "QR code", className: assetStyles.cQr, kind: "qr" },
   { label: "Actions", className: assetStyles.cActions, kind: "actions" },
 ];
 
@@ -33,14 +42,16 @@ function CellPulse({ kind }: { kind: ColKind }) {
       <span className="inline-flex items-center gap-1.5">
         <span className="h-6 w-14 animate-pulse rounded-[4px] bg-navy-100" />
         <span className="h-6 w-16 animate-pulse rounded-[4px] bg-navy-100" />
-        <span className="h-6 w-6 animate-pulse rounded-[4px] bg-navy-100" />
       </span>
     );
+  }
+  if (kind === "qr") {
+    return <span className="h-6 w-16 animate-pulse rounded-[4px] bg-navy-100" />;
   }
   if (kind === "status" || kind === "availability") {
     return <span className="h-[22px] w-16 animate-pulse rounded-full bg-navy-100" />;
   }
-  if (kind === "qty") {
+  if (kind === "qty" || kind === "assignee") {
     return <span className="block h-3.5 w-16 animate-pulse rounded bg-navy-100" />;
   }
   if (kind === "item") {
@@ -64,9 +75,6 @@ export default function AssetsLoading() {
       <div className={styles.headerRow}>
         <div>
           <h1 className={styles.title}>Assets</h1>
-          <p className={styles.subtitle} aria-hidden="true">
-            <span className="mt-1 block h-4 w-56 animate-pulse rounded bg-navy-100" />
-          </p>
         </div>
         <div className={styles.actions} aria-hidden="true">
           {["Issue / Assign", "Add asset", "Import Excel", "Add column"].map((label) => (

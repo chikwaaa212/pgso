@@ -13,7 +13,7 @@ import type { Prisma } from "@prisma/client";
  *
  * Rules that keep units and quantities in agreement:
  * - `ensure*Units` only ever ADDS missing pieces. It never deletes a unit —
- *   assigned/maintenance/retired units are history and must survive.
+ *   assigned/maintenance/disposed units are history and must survive.
  * - The desired total is `on-hand quantity + currently assigned units`,
  *   because assignment decrements the lot quantity.
  * - `claim*Units` runs inside the same transaction as the quantity decrement,

@@ -36,8 +36,7 @@ import { useReceipt } from "@/hooks/use-receipt";
 import { ReceiptLoading } from "@/components/personnel/ReceiptLoading";
 import { ReceiptOverlay } from "@/app/personnel/documents/receipt-overlay";
 import { AssetReceipt } from "@/app/personnel/assets/asset-receipt";
-import { ParReportSheet } from "@/app/personnel/documents/par-report";
-import { IcsReportSheet } from "@/app/personnel/documents/ics-report";
+import { IssuanceOverlay } from "@/components/personnel/IssuanceOverlay";
 import receipt from "@/app/personnel/inspections/components/receipt.module.css";
 import RecordsLoading from "./loading";
 import ui from "@/components/personnel/personnel-ui.module.css";
@@ -252,7 +251,6 @@ export default function SuperAdminRecordsPage() {
     VIEW_TABS.find((t) => t.value === view)?.label.toLowerCase() ?? "records";
 
   const issuanceDoc = issuanceViewer.doc ?? null;
-  const issuanceIsIcs = issuanceDoc?.doc_type === "ICS";
 
   const rowAction = (
     text: string,
@@ -639,48 +637,22 @@ export default function SuperAdminRecordsPage() {
         )}
       </ReceiptOverlay>
 
-      <ReceiptOverlay
+      <IssuanceOverlay
         open={issuanceViewer.selectedId !== null}
-        title={
-          issuanceIsIcs
-            ? "Inventory Custodian Slip"
-            : "Property Acknowledgment Receipt"
+        doc={
+          issuanceDoc
+            ? {
+                id: issuanceDoc.id,
+                doc_type: issuanceDoc.doc_type,
+                doc_no: issuanceDoc.doc_no,
+                doc_date: issuanceDoc.doc_date,
+                employee_name: issuanceDoc.employee_name,
+              }
+            : null
         }
+        loading={issuanceViewer.docLoading}
         onClose={issuanceViewer.close}
-      >
-        {issuanceViewer.docLoading ? (
-          <ReceiptLoading label="Loading report…" />
-        ) : !issuanceDoc ? (
-          <div className={styles.emptyState}>
-            <p className={styles.emptyText}>
-              This record is no longer available.
-            </p>
-          </div>
-        ) : (
-          <div className={receipt.receiptStack} style={{ maxWidth: "none" }}>
-            {issuanceIsIcs ? (
-              <IcsReportSheet issuance={issuanceDoc} />
-            ) : (
-              <ParReportSheet issuance={issuanceDoc} />
-            )}
-            <p className={styles.docLinkRow}>
-              <Link
-                href={`/super-admin/issuances/${issuanceDoc.id}`}
-                className={styles.docLink}
-              >
-                Open full report
-              </Link>
-              {" · "}
-              <a
-                href={`/api/personnel/issuances/${issuanceDoc.id}/${issuanceIsIcs ? "ics-xlsx" : "par-xlsx"}`}
-                className={styles.docLink}
-              >
-                Download Excel
-              </a>
-            </p>
-          </div>
-        )}
-      </ReceiptOverlay>
+      />
     </section>
   );
 }

@@ -13,6 +13,12 @@ import type { Recommendation } from './types'
 export interface PrescriptiveAsset {
   id: string
   propertyNumber: string | null
+  /**
+   * The asset's own human-facing code (registry "Property No." / QR tag).
+   * `property_number` is legacy and mirrors the account code, so the QR code
+   * is the real per-asset identifier when present.
+   */
+  qrCode?: string | null
   description: string | null
   category: string | null
   accountCode: string | null
@@ -90,9 +96,23 @@ function peso(cents: number | null): string {
   return `${sign}₱${Math.floor(abs / 100).toLocaleString('en-PH')}.${String(abs % 100).padStart(2, '0')}`
 }
 
+/**
+ * The asset code shown to the reader. The QR/property number is the real
+ * per-asset identifier; `property_number` is legacy and holds the account
+ * code, so it is only a fallback.
+ */
+export function assetCode(asset: PrescriptiveAsset): string | null {
+  return (
+    asset.qrCode?.trim() ||
+    asset.propertyNumber?.trim() ||
+    asset.accountCode?.trim() ||
+    null
+  )
+}
+
 function assetLabel(asset: PrescriptiveAsset): string {
   return (
-    asset.propertyNumber?.trim() ||
+    assetCode(asset) ||
     asset.description?.trim() ||
     asset.accountTitle?.trim() ||
     `Asset ${asset.id.slice(0, 8)}`
@@ -124,7 +144,7 @@ function ageEvidence(asset: PrescriptiveAsset, now: Date): string {
  * Build replacement/disposal recommendations.
  *
  * Precedence per asset:
- * - retired without disposal paperwork → documentation check (low)
+ * - disposed without disposal paperwork → documentation check (low)
  * - unserviceable with an open repair → compare repair vs replacement (high)
  * - unserviceable without an open repair → disposal review (high)
  * - otherwise repair-heavy → replacement review (medium)
@@ -141,7 +161,10 @@ export function buildReplacementRecommendations(
   for (const asset of assets) {
     const history = repairsByAsset.get(asset.id)
     const condition = classifyCondition(asset.condition)
-    const retired = (asset.status ?? '').toLowerCase() === 'retired'
+    // Accept the legacy 'retired' value too, so an old row that has not been
+    // migrated yet still reads as disposed.
+    const status = (asset.status ?? '').toLowerCase()
+    const disposed = status === 'disposed' || status === 'retired'
     const label = assetLabel(asset)
     const evidence = [
       { label: 'Property no.', value: asset.propertyNumber ?? 'not recorded' },
@@ -171,18 +194,19 @@ export function buildReplacementRecommendations(
       })
     }
 
-    if (retired) {
+    if (disposed) {
       if (!disposalDocumentAssetIds.has(asset.id)) {
         out.push({
-          id: `replacement:retired-docs:${asset.id}`,
+          id: `replacement:disposed-docs:${asset.id}`,
           group: 'dispose',
-          rule: 'RETIRED_DOCUMENTATION',
-          title: `Verify disposal documents — ${label}`,
+          rule: 'DISPOSED_DOCUMENTATION',
+          title: `Attach disposal document — ${label}`,
           subject: asset.description ?? asset.accountTitle ?? label,
+          identifier: assetCode(asset),
           priority: 'low',
           reason:
-            'This asset is marked retired but no disposal/condemnation document is linked to it. The registry and the paper trail should agree before an audit.',
-          action: 'Review the asset record and attach or verify the disposal document. Do not change the status from this page.',
+            'Marked disposed, but no disposal or condemnation document is linked to it.',
+          action: 'Attach or verify the disposal document on the asset record.',
           href: assetsHref(portalBase, asset),
           evidence,
         })
@@ -195,15 +219,15 @@ export function buildReplacementRecommendations(
         id: `replacement:repair-or-replace:${asset.id}`,
         group: 'replacement',
         rule: 'REPAIR_OR_REPLACE',
-        title: `Compare repair vs replacement — ${label}`,
+        title: `Get a repair quote — ${label}`,
         subject: asset.description ?? asset.accountTitle ?? label,
+        identifier: assetCode(asset),
         priority: 'high',
         reason:
-          `The asset is unserviceable and has ${history?.openCount ?? 0} open repair ticket(s). ` +
-          `Recorded cost is ${peso(asset.recordedCostCents)}; repair spend in the last 12 months is ${peso(history?.spendInWindowCents ?? 0)}. ` +
-          'A repair quote versus replacement cost comparison is needed before deciding.',
+          `Unserviceable with ${history?.openCount ?? 0} open repair ticket(s). ` +
+          `Repair spend: ${peso(history?.spendInWindowCents ?? 0)}; recorded cost: ${peso(asset.recordedCostCents)}.`,
         action:
-          'Review the open repair ticket and obtain a repair quotation. Compare it with replacement cost and document the decision.',
+          'Compare the repair quote with a replacement unit, then decide.',
         href: assetsHref(portalBase, asset),
         evidence,
       })
@@ -215,14 +239,14 @@ export function buildReplacementRecommendations(
         id: `replacement:dispose:${asset.id}`,
         group: 'dispose',
         rule: 'DISPOSE_UNSERVICEABLE',
-        title: `Disposal review — ${label}`,
+        title: `Review for disposal — ${label}`,
         subject: asset.description ?? asset.accountTitle ?? label,
+        identifier: assetCode(asset),
         priority: 'high',
         reason:
-          `The recorded condition is "${asset.condition ?? 'unserviceable'}" and there is no open repair ticket. ` +
-          `Recorded cost is ${peso(asset.recordedCostCents)}.`,
-        action:
-          'Review for disposal/condemnation following the property disposal process. This is a recommendation only; no status was changed.',
+          `Condition recorded as "${asset.condition ?? 'unserviceable'}" with no open repair ticket. ` +
+          `Recorded cost: ${peso(asset.recordedCostCents)}.`,
+        action: 'Start the disposal or condemnation process.',
         href: assetsHref(portalBase, asset),
         evidence,
       })
@@ -244,12 +268,13 @@ export function buildReplacementRecommendations(
         id: `replacement:repair-heavy:${asset.id}`,
         group: 'replacement',
         rule: 'REPLACE_REPAIR_HEAVY',
-        title: `Replacement review — ${label}`,
+        title: `Replace soon — ${label}`,
         subject: asset.description ?? asset.accountTitle ?? label,
+        identifier: assetCode(asset),
         priority: 'medium',
-        reason: `This asset is repair-heavy: ${why}. A replacement review is advisable before another repair cycle.`,
+        reason: `Repair-heavy: ${why}. A replacement is likely cheaper than another repair.`,
         action:
-          'Compare the next repair quotation with a replacement unit. Confirm with the end-user and property custodian.',
+          'Compare the next repair quote with a replacement unit.',
         href: assetsHref(portalBase, asset),
         evidence,
       })

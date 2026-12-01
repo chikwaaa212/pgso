@@ -183,7 +183,7 @@ async function main() {
       description: `${pick(ARTICLES)} for ${pick(LOCATIONS)}`,
       location: pick(LOCATIONS),
       condition: rand() < 0.9 ? 'serviceable' : 'unserviceable',
-      status: r < 0.7 ? 'available' : r < 0.85 ? 'in use' : r < 0.95 ? 'maintenance' : 'retired',
+      status: r < 0.7 ? 'available' : r < 0.85 ? 'in use' : r < 0.95 ? 'maintenance' : 'disposed',
       assigned_to: rand() < 0.3 ? pick(employees).id : null,
       custom_fields: rand() < 0.2 ? { warranty: `202${5 + Math.floor(rand() * 4)}-01-01` } : {},
       created_at: daysAgo(180),

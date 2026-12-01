@@ -10,5 +10,6 @@ export const VIEWED_DOC_TYPES = [
   'iar',
   'par',
   'ics',
+  'ris',
 ] as const
 export type ViewedDocType = (typeof VIEWED_DOC_TYPES)[number]

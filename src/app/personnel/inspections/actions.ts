@@ -27,6 +27,8 @@ import { resolveInspectionDeliveryId } from '@/lib/inspection-ref-server'
 export interface DeliveryItemData {
   id: string
   item_name: string
+  item_description: string | null
+  item_code: string | null
   unit: string | null
   quantity: number
   unit_cost: number | null
@@ -193,6 +195,8 @@ export async function getDeliveryForInspection(
       items: delivery.items.map((item) => ({
         id:        item.id,
         item_name: item.item_name,
+        item_description: item.item_description,
+        item_code: item.item_code,
         unit:      item.unit,
         quantity:  item.quantity,
         unit_cost: item.unit_cost ? Number(item.unit_cost) : null,
@@ -604,7 +608,15 @@ export const getDashboardStats = cache(async function getDashboardStats(
     // in ap-southeast-1 (~350ms RTT from the app), so every extra query is
     // hundreds of milliseconds on a cold dashboard. Scalar subqueries keep
     // the exact same filters as the previous Prisma counts — including the
-    // strict own-data rules and the per-viewer documents subtraction.
+    // strict own-data rules and the per-viewer unread-document totals.
+    //
+    // total_documents mirrors the Documents page: each portal's visible tabs
+    // count only records the signed-in viewer has NOT opened. Views live in
+    // document_views keyed by (doc_type, doc_id, viewer_id), so one account's
+    // reads never clear another account's badge.
+    // - personnel: IAR (own delivery or own inspection) + own PAR/ICS/RIS.
+    // - super_admin: all delivery, inspection, stock, asset, repair, IAR,
+    //   PAR, and ICS documents (the admin Documents tabs).
     interface StatsRow {
       total_deliveries: bigint
       pending_inspections: bigint
@@ -624,13 +636,58 @@ export const getDashboardStats = cache(async function getDashboardStats(
             (SELECT COUNT(*) FROM requests WHERE status = 'pending')::bigint AS pending_requests,
             (SELECT COUNT(*) FROM repairs WHERE status = 'pending')::bigint AS pending_repairs,
             (
-              (SELECT COUNT(*) FROM deliveries)
-              + (SELECT COUNT(*) FROM inventory)
-              + (SELECT COUNT(*) FROM assets)
-              + (SELECT COUNT(*) FROM repairs WHERE status = 'completed')
-              + (SELECT COUNT(*) FROM iar_records)
-              + (SELECT COUNT(*) FROM issuance_records)
-              - (SELECT COUNT(*) FROM document_views WHERE viewer_id = ${me}::uuid)
+              (SELECT COUNT(*) FROM deliveries d
+                WHERE NOT EXISTS (
+                  SELECT 1 FROM document_views dv
+                  WHERE dv.viewer_id = ${me}::uuid
+                    AND dv.doc_type = 'delivery'
+                    AND dv.doc_id = d.id
+                ))
+              + (SELECT COUNT(*) FROM deliveries d
+                WHERE d.inspection_status <> 'pending'
+                  AND NOT EXISTS (
+                    SELECT 1 FROM document_views dv
+                    WHERE dv.viewer_id = ${me}::uuid
+                      AND dv.doc_type = 'inspection'
+                      AND dv.doc_id = d.id
+                  ))
+              + (SELECT COUNT(*) FROM inventory s
+                WHERE NOT EXISTS (
+                  SELECT 1 FROM document_views dv
+                  WHERE dv.viewer_id = ${me}::uuid
+                    AND dv.doc_type = 'stock'
+                    AND dv.doc_id = s.id
+                ))
+              + (SELECT COUNT(*) FROM assets a
+                WHERE NOT EXISTS (
+                  SELECT 1 FROM document_views dv
+                  WHERE dv.viewer_id = ${me}::uuid
+                    AND dv.doc_type = 'asset'
+                    AND dv.doc_id = a.id
+                ))
+              + (SELECT COUNT(*) FROM repairs r
+                WHERE r.status = 'completed'
+                  AND NOT EXISTS (
+                    SELECT 1 FROM document_views dv
+                    WHERE dv.viewer_id = ${me}::uuid
+                      AND dv.doc_type = 'repair'
+                      AND dv.doc_id = r.id
+                  ))
+              + (SELECT COUNT(*) FROM iar_records iar
+                WHERE NOT EXISTS (
+                  SELECT 1 FROM document_views dv
+                  WHERE dv.viewer_id = ${me}::uuid
+                    AND dv.doc_type = 'iar'
+                    AND dv.doc_id = iar.id
+                ))
+              + (SELECT COUNT(*) FROM issuance_records ir
+                WHERE ir.doc_type IN ('PAR', 'ICS')
+                  AND NOT EXISTS (
+                    SELECT 1 FROM document_views dv
+                    WHERE dv.viewer_id = ${me}::uuid
+                      AND dv.doc_type = LOWER(ir.doc_type)
+                      AND dv.doc_id = ir.id
+                  ))
             )::bigint AS total_documents`
       : await prisma.$queryRaw<StatsRow[]>`
           SELECT
@@ -641,21 +698,30 @@ export const getDashboardStats = cache(async function getDashboardStats(
             (SELECT COUNT(*) FROM requests WHERE status = 'pending' AND recipient_id = ${me}::uuid)::bigint AS pending_requests,
             (SELECT COUNT(*) FROM repairs WHERE status = 'pending' AND created_by = ${me}::uuid)::bigint AS pending_repairs,
             (
-              (SELECT COUNT(*) FROM deliveries WHERE received_by = ${me}::uuid)
-              + (SELECT COUNT(*) FROM inventory)
-              + (SELECT COUNT(*) FROM assets)
-              + (SELECT COUNT(*) FROM repairs WHERE status = 'completed' AND created_by = ${me}::uuid)
-              + (
-                  SELECT COUNT(*) FROM iar_records iar
-                  JOIN deliveries d ON d.id = iar.delivery_id
-                  WHERE d.received_by = ${me}::uuid
-                     OR EXISTS (
-                       SELECT 1 FROM inspections i
-                       WHERE i.delivery_id = d.id AND i.inspector_id = ${me}::uuid
-                     )
+              (SELECT COUNT(*) FROM iar_records iar
+                JOIN deliveries d ON d.id = iar.delivery_id
+                WHERE (
+                  d.received_by = ${me}::uuid
+                  OR EXISTS (
+                    SELECT 1 FROM inspections i
+                    WHERE i.delivery_id = d.id AND i.inspector_id = ${me}::uuid
+                  )
                 )
-              + (SELECT COUNT(*) FROM issuance_records WHERE created_by = ${me}::uuid)
-              - (SELECT COUNT(*) FROM document_views WHERE viewer_id = ${me}::uuid)
+                AND NOT EXISTS (
+                  SELECT 1 FROM document_views dv
+                  WHERE dv.viewer_id = ${me}::uuid
+                    AND dv.doc_type = 'iar'
+                    AND dv.doc_id = iar.id
+                ))
+              + (SELECT COUNT(*) FROM issuance_records ir
+                WHERE ir.created_by = ${me}::uuid
+                  AND ir.doc_type IN ('PAR', 'ICS', 'RIS')
+                  AND NOT EXISTS (
+                    SELECT 1 FROM document_views dv
+                    WHERE dv.viewer_id = ${me}::uuid
+                      AND dv.doc_type = LOWER(ir.doc_type)
+                      AND dv.doc_id = ir.id
+                  ))
             )::bigint AS total_documents`
 
     const r = rows[0]

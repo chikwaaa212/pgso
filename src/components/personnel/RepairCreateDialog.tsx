@@ -167,6 +167,29 @@ function ItemOption({ item }: { item: RepairAssetOption }) {
   );
 }
 
+/**
+ * Closed-select label. The dropdown rows are two-line cards; reusing one in
+ * the fixed-height trigger clips the code and knocks the badge out of place,
+ * so the trigger shows a single truncated line (full facts live in
+ * PickedItemCard below).
+ */
+function ItemValue({ item }: { item: RepairAssetOption }) {
+  const isStock = item.kind === "stock";
+  return (
+    <span className="flex min-w-0 flex-1 items-center gap-2">
+      <span className="shrink-0 text-navy-500" aria-hidden="true">
+        {isStock ? <Boxes size={14} /> : <Package size={14} />}
+      </span>
+      <span className="min-w-0 truncate text-sm font-medium text-navy-900">
+        {itemName(item)}
+      </span>
+      <span className={rep.itemOptionBadge} data-tone={itemTone(item)}>
+        {itemBadge(item)}
+      </span>
+    </span>
+  );
+}
+
 /** Registered assets first, then delivered stock lots that still have units. */
 function ItemChoices({ items }: { items: RepairAssetOption[] }) {
   // Depleted lots (0 on hand) cannot be repaired — keep them out of the list.
@@ -464,7 +487,9 @@ export function RepairCreateDialog({
                           ? "Loading items…"
                           : "Select an asset or stock item"
                       }
-                    />
+                    >
+                      {pickedAsset ? <ItemValue item={pickedAsset} /> : null}
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectContent className={rep.itemSelectContent}>
                     <ItemChoices items={assets} />

@@ -55,12 +55,24 @@ function toIso(date: Date | undefined) {
   return date ? date.toISOString().slice(0, 10) : "";
 }
 
+export interface IarDialogDefaults {
+  entity?: string;
+  department?: string;
+  rcCode?: string;
+  fundCluster?: string;
+  iarDate?: Date;
+  invoiceDate?: Date;
+}
+
 export function IarDialog({
   deliveryId,
   deliveryRef,
   hasSavedInspection = false,
   triggerClassName,
   label = "Generate IAR",
+  open: openProp,
+  onOpenChange,
+  defaults,
 }: {
   deliveryId: string;
   deliveryRef: string;
@@ -71,21 +83,36 @@ export function IarDialog({
   triggerClassName?: string;
   /** Optional trigger label (defaults to "Generate IAR"). */
   label?: string;
+  /** Controlled open state — omit to get the click-to-open trigger. */
+  open?: boolean;
+  /** Called whenever the dialog asks to open/close (also on generate). */
+  onOpenChange?: (open: boolean) => void;
+  /** Header values pre-filled from the recorded inspection. */
+  defaults?: IarDialogDefaults;
 }) {
   const router = useRouter();
   const pathname = usePathname();
   const today = new Date().toISOString().slice(0, 10);
   const submittingRef = useRef(false);
 
-  const [open, setOpen] = useState(false);
+  const isControlled = openProp !== undefined;
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = isControlled ? openProp : internalOpen;
+  function setOpen(next: boolean) {
+    if (!isControlled) setInternalOpen(next);
+    onOpenChange?.(next);
+  }
+
   const [error, setError] = useState("");
-  const [entity, setEntity] = useState("");
-  const [department, setDepartment] = useState("");
-  const [rcCode, setRcCode] = useState("");
-  const [fundCluster, setFundCluster] = useState("");
-  const [iarDate, setIarDate] = useState<Date | undefined>(new Date(today));
+  const [entity, setEntity] = useState(defaults?.entity ?? "");
+  const [department, setDepartment] = useState(defaults?.department ?? "");
+  const [rcCode, setRcCode] = useState(defaults?.rcCode ?? "");
+  const [fundCluster, setFundCluster] = useState(defaults?.fundCluster ?? "");
+  const [iarDate, setIarDate] = useState<Date | undefined>(
+    defaults?.iarDate ?? new Date(today)
+  );
   const [invoiceDate, setInvoiceDate] = useState<Date | undefined>(
-    new Date(today)
+    defaults?.invoiceDate ?? new Date(today)
   );
 
   // Super admins have read-only oversight of inspections.
@@ -168,25 +195,28 @@ export function IarDialog({
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button
-          type="button"
-          variant="outline"
-          className={cn(
-            "gap-2 rounded-[4px] px-3.5 text-xs font-semibold",
-            triggerClassName ?? "h-8"
-          )}
-        >
-          {label}
-        </Button>
-      </DialogTrigger>
+      {!isControlled ? (
+        <DialogTrigger asChild>
+          <Button
+            type="button"
+            variant="outline"
+            className={cn(
+              "gap-2 rounded-[4px] px-3.5 text-xs font-semibold",
+              triggerClassName ?? "h-8"
+            )}
+          >
+            {label}
+          </Button>
+        </DialogTrigger>
+      ) : null}
 
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Inspection and Acceptance Report</DialogTitle>
           <DialogDescription>
-            Fill in the IAR header details for delivery {deliveryRef}. These will
-            appear at the top of the printed report.
+            {hasSavedInspection
+              ? `The inspection for delivery ${deliveryRef} is recorded. Fill in the IAR header details — they appear at the top of the printed report.`
+              : `Fill in the IAR header details for delivery ${deliveryRef}. These will appear at the top of the printed report.`}
           </DialogDescription>
         </DialogHeader>
 

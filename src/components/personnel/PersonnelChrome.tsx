@@ -58,6 +58,8 @@ export function PersonnelChrome({
             pendingRequests={pendingRequests}
             pendingRepairs={pendingRepairs}
             totalDocuments={totalDocuments}
+            userName={userName}
+            userDetail={userDetail}
           />
         )}
         <div className={layoutStyles.main}>{children}</div>

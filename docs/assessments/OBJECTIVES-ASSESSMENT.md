@@ -85,7 +85,7 @@ The system tracks the *current* holder and the *history of transactions*. It doe
 - Status workflow: `pending → in_progress → completed` (and reopen), enforced in `src/app/personnel/repairs/page.tsx` and its actions.
 - Repair records are linked to the asset and appear in the asset history (`getAssetHistory`).
 - Completed repairs produce a printable repair receipt (`repair-receipt.tsx`).
-- Asset-level condition/status fields (`condition`, `status = available | in use | maintenance | retired`) capture damaged/out-of-service state.
+- Asset-level condition/status fields (`condition`, `status = available | in use | maintenance | disposed`) capture damaged/out-of-service state.
 - Repair requests from employees automatically create tickets when approved (`setRequestStatus` in `src/app/personnel/requests/actions.ts`).
 
 **Explanation**
@@ -139,7 +139,7 @@ Scope is enforced consistently with the rest of the system: personnel see only t
 | Budget-aware selection | Yes | `fitDraftToCeilingGreedy()` and `fitDraftToCeilingLP()` (0/1 knapsack via `javascript-lp-solver`) select/defer PPMP lines under a ceiling |
 | Rule-based recommendations | Yes | `buildRecommendations()` in `src/lib/ppmp/analytics/rules.ts`: multi-year quantity change, above-average quantity, cost jumps, anomalies, low-confidence forecasts, and a `STOCK_COVER` rule using current inventory |
 | Inventory-aware PPMP review | Yes | `src/app/personnel/ppmp/analytics/actions.ts` builds an on-hand map and passes it into `runAnalysis()` |
-| Replacement/disposal of damaged assets | Yes | `src/lib/prescriptive/replacement.ts` flags **repair-heavy** assets (≥3 repairs in 12 months or repair spend ≥50% of recorded cost), **unserviceable assets with no open repair**, and **retired assets without disposal paperwork**, carrying the rule id, numbers, and record link |
+| Replacement/disposal of damaged assets | Yes | `src/lib/prescriptive/replacement.ts` flags **repair-heavy** assets (≥3 repairs in 12 months or repair spend ≥50% of recorded cost), **unserviceable assets with no open repair**, and **disposed assets without disposal paperwork**, carrying the rule id, numbers, and record link |
 | Re-assignment of items not in use | Yes | `src/lib/prescriptive/idle.ts` flags available, unassigned assets whose **recorded acquisition date** (proxy — there is no “became available” timestamp) is older than **180 days**, duplicate custody of the same accountable item, and matches idle assets to pending new-assignment requests |
 | Quantities based on inventory **and supply issuance history** | Yes | `src/lib/ppmp/analytics/consumption.ts` aggregates `issuance_records` over the last three fiscal years on the normalized `description|unit` key, deducts on-hand stock, and feeds both the new `consumption` planning method and a planned-vs-suggested variance panel on the PPMP planning page |
 

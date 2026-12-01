@@ -28,9 +28,15 @@ function fmtDate(value: string | null | undefined) {
   });
 }
 
+function statusLabel(status: string | null | undefined) {
+  if (!status) return "Pending";
+  return status.charAt(0).toUpperCase() + status.slice(1).replace(/_/g, " ");
+}
+
 interface QrMeta {
   ref: string;
   request_type: string;
+  status: string;
   employee_name: string;
   recipient_name: string | null;
   asset_label: string | null;
@@ -234,8 +240,11 @@ export function RequestQrButton({ requestId }: { requestId: string }) {
                   {requestTypeLabel(meta.request_type)}
                 </h2>
                 <p className={qr.headerSub}>
-                  Requested by <strong>{meta.employee_name}</strong> · completed{" "}
-                  {fmtDate(meta.date_resolved)}
+                  Requested by <strong>{meta.employee_name}</strong> ·{" "}
+                  {statusLabel(meta.status).toLowerCase()}{" "}
+                  {meta.date_resolved
+                    ? fmtDate(meta.date_resolved)
+                    : fmtDate(meta.date_requested)}
                   {meta.recipient_name ? ` · handled by ${meta.recipient_name}` : ""}
                 </p>
               </header>
@@ -247,7 +256,7 @@ export function RequestQrButton({ requestId }: { requestId: string }) {
                       // eslint-disable-next-line @next/next/no-img-element
                       <img
                         src={dataUrl}
-                        alt={`QR record for completed ${meta.request_type} ${meta.ref}`}
+                        alt={`QR record for ${meta.request_type} ${meta.ref}`}
                         width={168}
                         height={168}
                         loading="lazy"
@@ -268,6 +277,7 @@ export function RequestQrButton({ requestId }: { requestId: string }) {
                     [
                       { key: "Item", value: meta.asset_label?.trim() || "—" },
                       { key: "Quantity", value: String(meta.quantity ?? 1) },
+                      { key: "Status", value: statusLabel(meta.status) },
                       ...(meta.from_holder
                         ? [{ key: "From", value: meta.from_holder }]
                         : []),

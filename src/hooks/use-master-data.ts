@@ -18,6 +18,8 @@ export interface MasterUnitOption {
 interface MasterDataState {
   catalog: MasterCatalogOption[];
   units: string[];
+  /** Active "Stock titles" from Master Data — the title pick-list for stock lots. */
+  stockTitles: string[];
   loaded: boolean;
 }
 
@@ -29,9 +31,49 @@ interface MasterDataState {
  * `static` preset), persisted across reloads (non-sensitive), deduped
  * in-flight, conditional revalidation via ETag (304 → keep cached).
  */
-const MASTER_DATA_KEY = "pgso:master-data:active";
+const MASTER_DATA_KEY = "pgso:master-data:active:v2";
 const MASTER_ETAG_KEY = "pgso:master-data:etag";
 let masterInflight: Promise<MasterDataState> | null = null;
+
+/**
+ * Units must always be plain strings. The API sends `{ name, abbreviation }`
+ * objects, while older/foreign cached payloads may hold bare names — coerce
+ * both shapes so the unit pick-list never comes up empty.
+ */
+function normalizeUnits(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((entry) => {
+      if (typeof entry === 'string') return entry;
+      if (entry && typeof entry === 'object') {
+        const name = (entry as { name?: unknown }).name;
+        if (typeof name === 'string') return name;
+      }
+      return "";
+    })
+    .map((name) => name.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Stock titles must always be plain strings. Older API responses (and
+ * persisted cache entries written from them) stored `{ name }` objects, so
+ * coerce both shapes and drop anything empty.
+ */
+function normalizeStockTitles(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((entry) => {
+      if (typeof entry === "string") return entry;
+      if (entry && typeof entry === "object") {
+        const name = (entry as { name?: unknown }).name;
+        if (typeof name === "string") return name;
+      }
+      return "";
+    })
+    .map((name) => name.trim())
+    .filter(Boolean);
+}
 
 function readEtag(): string | null {
   try {
@@ -55,6 +97,7 @@ export function useMasterData(): MasterDataState {
   const [state, setState] = useState<MasterDataState>({
     catalog: [],
     units: [],
+    stockTitles: [],
     loaded: false,
   });
 
@@ -70,26 +113,40 @@ export function useMasterData(): MasterDataState {
         const res = await fetch("/api/master-data", { headers });
         if (res.status === 304) {
           const cached = getClientCache<MasterDataState>(MASTER_DATA_KEY);
-          if (cached) return { ...cached.data, loaded: true };
+          if (cached) {
+            return {
+              ...cached.data,
+              units: normalizeUnits(cached.data.units),
+              stockTitles: normalizeStockTitles(cached.data.stockTitles),
+              loaded: true,
+            };
+          }
           // ETag matched but no local copy (cleared storage) — refetch plain.
           const retry = await fetch("/api/master-data", { cache: "no-store" });
           if (retry.status === 401 || retry.status === 403) {
             // Not signed in (or no access) — expected on public/auth pages.
             // Fail silent with empty lists; never throw or log.
             const stale = getClientCache<MasterDataState>(MASTER_DATA_KEY);
-            if (stale) return { ...stale.data, loaded: true };
-            return { catalog: [], units: [], loaded: true };
+            if (stale) {
+              return {
+                ...stale.data,
+                units: normalizeUnits(stale.data.units),
+                stockTitles: normalizeStockTitles(stale.data.stockTitles),
+                loaded: true,
+              };
+            }
+            return { catalog: [], units: [], stockTitles: [], loaded: true };
           }
           if (!retry.ok) throw new Error(`HTTP ${retry.status}`);
           const json = (await retry.json()) as {
             catalog?: MasterCatalogOption[];
             units?: MasterUnitOption[];
+            stockTitles?: unknown;
           };
           const next: MasterDataState = {
             catalog: Array.isArray(json.catalog) ? json.catalog : [],
-            units: Array.isArray(json.units)
-              ? json.units.map((u) => u.name).filter(Boolean)
-              : [],
+            units: normalizeUnits(json.units),
+            stockTitles: normalizeStockTitles(json.stockTitles),
             loaded: true,
           };
           writeEtag(retry.headers.get("etag"));
@@ -101,19 +158,25 @@ export function useMasterData(): MasterDataState {
           // during session bootstrap. Fail silent: reuse any persisted copy,
           // else empty lists. Never cache the empty result and never throw.
           const stale = getClientCache<MasterDataState>(MASTER_DATA_KEY);
-          if (stale) return { ...stale.data, loaded: true };
-          return { catalog: [], units: [], loaded: true };
+          if (stale) {
+            return {
+              ...stale.data,
+              stockTitles: normalizeStockTitles(stale.data.stockTitles),
+              loaded: true,
+            };
+          }
+          return { catalog: [], units: [], stockTitles: [], loaded: true };
         }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = (await res.json()) as {
           catalog?: MasterCatalogOption[];
           units?: MasterUnitOption[];
+          stockTitles?: unknown;
         };
         const next: MasterDataState = {
           catalog: Array.isArray(json.catalog) ? json.catalog : [],
-          units: Array.isArray(json.units)
-            ? json.units.map((u) => u.name).filter(Boolean)
-            : [],
+          units: normalizeUnits(json.units),
+          stockTitles: normalizeStockTitles(json.stockTitles),
           loaded: true,
         };
         writeEtag(res.headers.get("etag"));
@@ -133,9 +196,26 @@ export function useMasterData(): MasterDataState {
       // revalidate silently below.
       try {
         const cached = getClientCache<MasterDataState>(MASTER_DATA_KEY);
+        // Payloads written before Stock titles or units existed are treated as
+        // stale so the pick-lists revalidate instead of staying empty.
+        const hasStockTitles = Array.isArray(cached?.data.stockTitles);
+        const hasUnits = Array.isArray(cached?.data.units);
         if (cached && Date.now() - cached.fetchedAt < maxAge) {
-          if (!cancelled) setState({ ...cached.data, loaded: true });
-          if (Date.now() - cached.fetchedAt <= staleTime) return;
+          if (!cancelled) {
+            setState({
+              ...cached.data,
+              units: normalizeUnits(cached.data.units),
+              stockTitles: normalizeStockTitles(cached.data.stockTitles),
+              loaded: true,
+            });
+          }
+          if (
+            Date.now() - cached.fetchedAt <= staleTime &&
+            hasStockTitles &&
+            hasUnits
+          ) {
+            return;
+          }
         }
       } catch {
         /* ignore */

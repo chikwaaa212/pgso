@@ -4,7 +4,7 @@ import styles from "./page.module.css";
 /**
  * Super-admin master-data skeleton — mirrors SuperAdminMasterDataPage 1:1
  * (header with live counts, then the same 2-up card grid: Departments, Units,
- * Stock headers and Asset headers, each with its header copy and the narrowed
+ * Stock titles and Asset headers, each with its header copy and the narrowed
  * 3-column table) so content swaps in without layout shift.
  *
  * Static chrome renders as real text with the real classes; only live
@@ -140,11 +140,11 @@ export default function MasterDataLoading() {
 
         <Card className={`${styles.panel} p-4`}>
           <CardHeader
-            title="Stock headers"
-            subtitle="Groups for consumable supplies, like office or cleaning materials."
-            actions={["Add stock header"]}
+            title="Stock titles"
+            subtitle="Titles for consumable supplies, like office or cleaning materials."
+            actions={["Add stock title"]}
           />
-          <TableSkeleton columns={["Code", "Status", "Action"]} />
+          <TableSkeleton columns={["Title", "Status", "Action"]} />
         </Card>
 
         <Card className={`${styles.panel} p-4`}>

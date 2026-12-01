@@ -105,7 +105,7 @@ export const FOOTER_INFO: Record<string, FooterInfoContent> = {
     destinations: [
       { label: "Personnel → Assets", href: "/personnel/assets", hint: "Register & manage assets" },
       { label: "Personnel → Scan", href: "/personnel/scan", hint: "Scan QR in the field" },
-      { label: "Employee → My Assets", href: "/employee/assets", hint: "View your assigned items" },
+      { label: "Employee → Assigned", href: "/employee/assigned", hint: "View your assigned items" },
       { label: "Personnel → Dashboard", href: "/personnel/dashboard", hint: "Operational overview" },
     ],
     tip: "Tip: scan an asset before approving any transfer or repair request so you verify the exact item, custodian, and condition first.",
@@ -143,7 +143,7 @@ export const FOOTER_INFO: Record<string, FooterInfoContent> = {
       { label: "Personnel → Deliveries", href: "/personnel/deliveries", hint: "Log incoming supplies" },
       { label: "Personnel → Inspections", href: "/personnel/inspections", hint: "Inspect & generate IAR" },
       { label: "Personnel → Stocks", href: "/personnel/stocks", hint: "Monitor stock levels" },
-      { label: "Personnel → Issuances", href: "/personnel/issuances", hint: "Issue supplies" },
+      { label: "Personnel → Documents", href: "/personnel/documents", hint: "PAR, ICS, RIS, AIR files" },
     ],
     tip: "Tip: never issue supplies without an approved request and a completed inspection — that keeps inventory balances and IARs consistent.",
   },

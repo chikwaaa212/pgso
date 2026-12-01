@@ -59,6 +59,27 @@
   .pgso-no-scrollbar::-webkit-scrollbar {
     display: none;
   }
+  /* Slim, branded scrollbar for tall dialog bodies (new request overlay). */
+  .pgso-scrollbar {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-navy-200) transparent;
+  }
+  .pgso-scrollbar::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .pgso-scrollbar::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .pgso-scrollbar::-webkit-scrollbar-thumb {
+    background: var(--color-navy-200);
+    border: 2px solid transparent;
+    border-radius: 9999px;
+    background-clip: padding-box;
+  }
+  .pgso-scrollbar:hover::-webkit-scrollbar-thumb {
+    background: var(--color-navy-300);
+  }
 }
 
 html {
@@ -162,17 +183,21 @@ body {
   line-height: 1.6;
 }
 
-h1 {
-  font-size: var(--fs-h1);
-  line-height: 1.15;
-}
+/* Keep the fluid heading scale in the base layer so component/Tailwind
+   utility classes (for example `text-lg` on DialogTitle) can override it. */
+@layer base {
+  h1 {
+    font-size: var(--fs-h1);
+    line-height: 1.15;
+  }
 
-h2 {
-  font-size: var(--fs-h2);
-}
+  h2 {
+    font-size: var(--fs-h2);
+  }
 
-h3 {
-  font-size: var(--fs-h3);
+  h3 {
+    font-size: var(--fs-h3);
+  }
 }
 
 /* 16px form controls: anything smaller makes iOS Safari zoom on focus.

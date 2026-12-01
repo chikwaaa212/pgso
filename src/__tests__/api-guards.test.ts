@@ -61,11 +61,8 @@ describe("api/master-data (any signed-in role)", () => {
   });
 });
 
-describe("personnel template-xlsx routes (assets + ppmp)", () => {
-  for (const p of [
-    "../app/api/personnel/assets/template-xlsx/route.ts",
-    "../app/api/personnel/ppmp/template-xlsx/route.ts",
-  ]) {
+describe("personnel template-xlsx routes (assets)", () => {
+  for (const p of ["../app/api/personnel/assets/template-xlsx/route.ts"]) {
     it(`${p}: 401 → 403 → resource (no lookup to leak)`, () => {
       const file = src(p);
       assertGuardOrder(file, {
@@ -126,10 +123,11 @@ describe("super-admin catalog-template-xlsx", () => {
   });
 });
 
-describe("personnel par-xlsx / ics-xlsx (guard order fixed)", () => {
+describe("personnel par-xlsx / ics-xlsx / pdf (guard order fixed)", () => {
   for (const [p, kind] of [
     ["../app/api/personnel/issuances/[id]/par-xlsx/route.ts", "PAR"],
     ["../app/api/personnel/issuances/[id]/ics-xlsx/route.ts", "ICS"],
+    ["../app/api/personnel/issuances/[id]/pdf/route.ts", "PAR/ICS"],
   ] as const) {
     it(`${p}: UUID → 401 → 403 → scoped lookup → 404`, () => {
       const file = src(p);
@@ -176,10 +174,11 @@ describe("personnel air-xlsx (employee now 403)", () => {
   });
 });
 
-describe("employee par-xlsx / ics-xlsx (own records only)", () => {
+describe("employee par-xlsx / ics-xlsx / pdf (own records only)", () => {
   for (const [p, wantType] of [
     ["../app/api/employee/issuances/[id]/par-xlsx/route.ts", "PAR"],
     ["../app/api/employee/issuances/[id]/ics-xlsx/route.ts", "ICS"],
+    ["../app/api/employee/issuances/[id]/pdf/route.ts", "PAR/ICS"],
   ] as const) {
     it(`${p}: 401 → 403 → scoped lookup → 404`, () => {
       const file = src(p);

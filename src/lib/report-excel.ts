@@ -408,7 +408,7 @@ export function buildAvailabilityWorkbook(
       report.unavailable,
       '',
       percentage(report.unavailable, report.total),
-      'Out of stock, maintenance, retired, lost/disposed, or not recorded',
+      'Out of stock, maintenance, disposed, lost, or not recorded',
     ],
     [undefined, 'number', 'number']
   )

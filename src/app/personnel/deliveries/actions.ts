@@ -21,7 +21,7 @@ import { writeAuditLog } from '@/lib/audit'
 import { inspectionHref } from '@/lib/inspection-ref'
 import { stockInspectionItems } from '@/lib/stock'
 import { getActiveCatalogEntries, resolveUnitName } from '@/lib/master-data'
-import { ACCOUNT_CODE_PREFIX, nextAccountCode, type AccountCodeKind } from '@/lib/account-code'
+import { isAccountCode, randomAccountCode, type AccountCodeKind } from '@/lib/account-code'
 import type { SignupState } from '@/types'
 
 const deliveryKinds = ['stock', 'asset'] as const
@@ -29,39 +29,152 @@ const inspectionResults = ['passed', 'failed'] as const
 
 interface ItemInput {
   description?: string
+  itemDescription?: string
+  code?: string
   units?: string
   quantity?: string | number
   unitCost?: string | number
 }
 
+function itemKind(deliveryKind: string): AccountCodeKind {
+  return deliveryKind === 'stock' ? 'stock' : 'asset'
+}
+
 /**
- * Allocate the next system account code for a delivery kind. New codes follow
- * the AST/STK template; legacy catalog-style codes are ignored by the scan.
+ * Allocate random codes that are not already taken. One targeted `IN` lookup
+ * checks only the freshly generated batch (never the whole table), so this is
+ * fast even with a large delivery history.
  */
-export async function generateAccountCode(
-  kind: AccountCodeKind
-): Promise<{ code: string } | { error: string }> {
-  const prefix = ACCOUNT_CODE_PREFIX[kind]
+async function allocateFreshCodes(
+  kind: AccountCodeKind,
+  count: number,
+  taken: Set<string>,
+  excludeDeliveryId?: string
+): Promise<string[] | null> {
+  for (let round = 0; round < 4; round += 1) {
+    const batch: string[] = []
+    const batchSet = new Set<string>()
+    while (batch.length < count) {
+      const code = randomAccountCode(kind)
+      if (taken.has(code) || batchSet.has(code)) continue
+      batchSet.add(code)
+      batch.push(code)
+    }
+
+    const [deliveryRows, itemRows] = await Promise.all([
+      prisma.delivery.findMany({
+        where: {
+          account_code: { in: batch, mode: 'insensitive' },
+          ...(excludeDeliveryId ? { id: { not: excludeDeliveryId } } : {}),
+        },
+        select: { account_code: true },
+      }),
+      prisma.deliveryItem.findMany({
+        where: {
+          item_code: { in: batch, mode: 'insensitive' },
+          ...(excludeDeliveryId ? { delivery_id: { not: excludeDeliveryId } } : {}),
+        },
+        select: { item_code: true },
+      }),
+    ])
+
+    const conflicts = new Set(
+      [...deliveryRows.map((r) => r.account_code), ...itemRows.map((r) => r.item_code)]
+        .map((code) => (code ?? '').trim().toUpperCase())
+        .filter(Boolean)
+    )
+    if (!batch.some((code) => conflicts.has(code))) return batch
+  }
+  return null
+}
+
+/**
+ * One unique account code per delivered item. Submitted codes are kept when
+ * they match the format and are not already used; anything missing or stale
+ * gets a fresh random AST/STK code.
+ */
+async function resolveItemCodes(
+  kind: AccountCodeKind,
+  submitted: Array<string | null | undefined>,
+  excludeDeliveryId?: string
+): Promise<{ codes: string[] } | { error: string }> {
   try {
-    const rows = await prisma.delivery.findMany({
-      where: { account_code: { startsWith: `${prefix}-`, mode: 'insensitive' } },
-      select: { account_code: true },
-    })
-    return { code: nextAccountCode(kind, rows.map((row) => row.account_code)) }
+    const codes: string[] = []
+    const claimed = new Set<string>()
+    const missing: number[] = []
+
+    for (const raw of submitted) {
+      const code = (raw ?? '').trim().toUpperCase()
+      if (isAccountCode(kind, code) && !claimed.has(code)) {
+        claimed.add(code)
+        codes.push(code)
+      } else {
+        codes.push('')
+        missing.push(codes.length - 1)
+      }
+    }
+
+    // Only the submitted codes need a collision check (one small lookup).
+    if (claimed.size > 0) {
+      const batch = [...claimed]
+      const [deliveryRows, itemRows] = await Promise.all([
+        prisma.delivery.findMany({
+          where: {
+            account_code: { in: batch, mode: 'insensitive' },
+            ...(excludeDeliveryId ? { id: { not: excludeDeliveryId } } : {}),
+          },
+          select: { account_code: true },
+        }),
+        prisma.deliveryItem.findMany({
+          where: {
+            item_code: { in: batch, mode: 'insensitive' },
+            ...(excludeDeliveryId ? { delivery_id: { not: excludeDeliveryId } } : {}),
+          },
+          select: { item_code: true },
+        }),
+      ])
+      const used = new Set(
+        [...deliveryRows.map((r) => r.account_code), ...itemRows.map((r) => r.item_code)]
+          .map((code) => (code ?? '').trim().toUpperCase())
+          .filter(Boolean)
+      )
+      for (let i = 0; i < codes.length; i += 1) {
+        if (codes[i] && used.has(codes[i])) {
+          codes[i] = ''
+          missing.push(i)
+        }
+      }
+    }
+
+    if (missing.length > 0) {
+      const fresh = await allocateFreshCodes(
+        kind,
+        missing.length,
+        claimed,
+        excludeDeliveryId
+      )
+      if (!fresh) {
+        return { error: 'Could not generate item codes. Please try again.' }
+      }
+      missing.forEach((index, i) => {
+        codes[index] = fresh[i]
+      })
+    }
+
+    return { codes }
   } catch (e) {
-    console.error('[generateAccountCode]', e)
-    return { error: 'Could not generate an account code. Please try again.' }
+    console.error('[resolveItemCodes]', e)
+    return { error: 'Could not generate item codes. Please try again.' }
   }
 }
 
-// System-generated PO reference (PGSO-XXXX-XXXX). Personnel never type it.
-const PO_REFERENCE_PATTERN = /^PGSO-[A-Z0-9]{4}-[A-Z0-9]{4}$/
-
-function makePoReference(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
-  const block = () =>
-    Array.from({ length: 4 }, () => chars[Math.floor(Math.random() * chars.length)]).join('')
-  return `PGSO-${block()}-${block()}`
+/** Preview random item codes for the Log Delivery form. */
+export async function generateItemCodes(
+  kind: AccountCodeKind,
+  count: number
+): Promise<{ codes: string[] } | { error: string }> {
+  const size = Math.max(1, Math.floor(count))
+  return { codes: Array.from({ length: size }, () => randomAccountCode(kind)) }
 }
 
 /** Calendar day (YYYY-MM-DD) in Manila — date-only columns compare safely. */
@@ -88,10 +201,7 @@ export async function logDelivery(
   const deliveryKind = (formData.get('deliveryKind') as string)?.trim()?.toLowerCase()
   const dateSupplied = formData.get('dateSupplied') as string
   const supplierName = (formData.get('supplierName') as string)?.trim()
-  let poReference = (formData.get('poReference') as string)?.trim()?.toUpperCase() || ''
-  if (!PO_REFERENCE_PATTERN.test(poReference)) {
-    poReference = makePoReference()
-  }
+  const poReference = (formData.get('poReference') as string)?.trim() || ''
   const recipientRole = (formData.get('recipientRole') as string)?.trim()
   const recipientName = (formData.get('recipientName') as string)?.trim()
 
@@ -99,13 +209,9 @@ export async function logDelivery(
     return { error: 'Choose whether this delivery is for Stocks or Assets.' }
   }
 
-  // Account codes are system-owned: AST-xxx-xx-xx for assets and
-  // STK-xxx-xx-xx for stocks. The submitted value is ignored.
-  const generatedCode = await generateAccountCode(
-    deliveryKind === 'stock' ? 'stock' : 'asset'
-  )
-  if ('error' in generatedCode) return { error: generatedCode.error }
-  const accountCode = generatedCode.code
+  // Account codes are generated per delivered item below, after the item
+  // lines are validated. The delivery keeps the first item's code for the
+  // receipt, while every item stores its own unique code.
 
   // Assets are catalog-driven (title → type); stocks are header-driven
   // (code + title + type all come from Super Admin → Master Data → Stock
@@ -224,10 +330,12 @@ export async function logDelivery(
 
   const parsedItems = items.map((item) => {
     const description = String(item.description || '').trim()
+    const itemDescription = String(item.itemDescription || '').trim()
+    const itemCode = String(item.code || '').trim()
     const quantity = Number(item.quantity)
     const unit = String(item.units || '').trim() || null
     const costRaw = String(item.unitCost ?? '').trim()
-    return { description, quantity, unit, costRaw }
+    return { description, itemDescription, itemCode, quantity, unit, costRaw }
   })
 
   for (const item of parsedItems) {
@@ -250,6 +358,16 @@ export async function logDelivery(
     item.unit = canonicalUnit
   }
 
+  // Every item gets its own AST/STK code; the delivery mirrors the first one.
+  const resolvedCodes = await resolveItemCodes(
+    itemKind(deliveryKind as string),
+    parsedItems.map((item) => item.itemCode)
+  )
+  if ('error' in resolvedCodes) return { error: resolvedCodes.error }
+  parsedItems.forEach((item, index) => {
+    item.itemCode = resolvedCodes.codes[index]
+  })
+
   const { getPersonnelScope } = await import('@/lib/personnel-scope')
   const scope = await getPersonnelScope()
   const user = scope.userId ? ({ id: scope.userId } as { id: string }) : null
@@ -269,9 +387,8 @@ export async function logDelivery(
       formData.get('idempotencyKey') as string,
       'delivery:create',
       async () => {
-        // No catalog auto-seed: the account code is free-form per delivery and
-        // stays on the delivery row only. Asset type was derived from the
-        // selected account title above; store canonical catalog values.
+        // Each item carries its own generated account code; the delivery
+        // mirrors the first item's code for receipts and lists.
         const delivery = await prisma.delivery.create({
           data: {
             supplier: supplierName,
@@ -292,11 +409,13 @@ export async function logDelivery(
             recipient_name: recipientNameCanon,
             asset_type: assetTypeCanon,
             stock_type: stockTypeCanon,
-            account_code: accountCode,
+            account_code: parsedItems[0]?.itemCode ?? null,
             account_title: accountTitleCanon,
             items: {
               create: parsedItems.map((item) => ({
                 item_name: item.description,
+                item_description: item.itemDescription || null,
+                item_code: item.itemCode,
                 unit: item.unit,
                 quantity: item.quantity,
                 unit_cost: item.costRaw ? item.costRaw : null,
@@ -364,10 +483,9 @@ export async function updateDelivery(
     return { error: 'Choose whether this delivery is for Stocks or Assets.' }
   }
 
-  // Account codes are system-owned and never edited. The stored code is kept
-  // as-is; only a legacy row with no code gets a new AST/STK sequence.
   // Re-derive the canonical title/type triple from Master Data so a stale or
-  // tampered hidden field can never store a mismatched combination.
+  // tampered hidden field can never store a mismatched combination. Item
+  // account codes are resolved later from the submitted item lines.
   let accountTitleCanon = ''
   let assetTypeCanon: string | null = null
   let stockTypeCanon: string | null = null
@@ -436,8 +554,8 @@ export async function updateDelivery(
     return { error: 'Supplier is required.' }
   }
 
-  if (!PO_REFERENCE_PATTERN.test(poReference)) {
-    return { error: 'PO reference must look like PGSO-XXXX-XXXX.' }
+  if (!poReference) {
+    return { error: 'PO reference is required.' }
   }
 
   // Arrival date has no target/input — it is the day the delivery arrived
@@ -480,10 +598,12 @@ export async function updateDelivery(
 
   const parsedItems = items.map((item) => {
     const description = String(item.description || '').trim()
+    const itemDescription = String(item.itemDescription || '').trim()
+    const itemCode = String(item.code || '').trim()
     const quantity = Number(item.quantity)
     const unit = String(item.units || '').trim() || null
     const costRaw = String(item.unitCost ?? '').trim()
-    return { description, quantity, unit, costRaw }
+    return { description, itemDescription, itemCode, quantity, unit, costRaw }
   })
 
   for (const item of parsedItems) {
@@ -506,6 +626,17 @@ export async function updateDelivery(
     item.unit = canonicalUnit
   }
 
+  // Keep existing item codes when still valid; allocate codes for new lines.
+  const resolvedCodes = await resolveItemCodes(
+    itemKind(deliveryKind as string),
+    parsedItems.map((item) => item.itemCode),
+    deliveryId
+  )
+  if ('error' in resolvedCodes) return { error: resolvedCodes.error }
+  parsedItems.forEach((item, index) => {
+    item.itemCode = resolvedCodes.codes[index]
+  })
+
   const scope = await getPersonnelScope()
   const user = scope.userId ? ({ id: scope.userId } as { id: string }) : null
 
@@ -521,7 +652,7 @@ export async function updateDelivery(
   try {
     const existing = await prisma.delivery.findUnique({
       where: { id: deliveryId },
-      select: { received_by: true, inspection_status: true, account_code: true },
+      select: { received_by: true, inspection_status: true },
     })
 
     if (!existing) {
@@ -537,23 +668,12 @@ export async function updateDelivery(
       return { error: 'Only deliveries still pending inspection can be edited.' }
     }
 
-    // Keep the stored system code. Legacy rows without one get a fresh code
-    // for their kind so every delivery traces back to an AST/STK sequence.
-    let accountCode = (existing.account_code ?? '').trim()
-    if (!accountCode) {
-      const generatedCode = await generateAccountCode(
-        deliveryKind === 'stock' ? 'stock' : 'asset'
-      )
-      if ('error' in generatedCode) return { error: generatedCode.error }
-      accountCode = generatedCode.code
-    }
-
     await prisma.$transaction(async (tx) => {
       const updated = await tx.delivery.updateMany({
         where: { id: deliveryId, inspection_status: 'pending' },
         data: {
           delivery_kind: deliveryKind,
-          account_code: accountCode,
+          account_code: parsedItems[0]?.itemCode ?? null,
           account_title: accountTitleCanon,
           asset_type: assetTypeCanon,
           stock_type: stockTypeCanon,
@@ -575,6 +695,8 @@ export async function updateDelivery(
         data: parsedItems.map((item) => ({
           delivery_id: deliveryId,
           item_name: item.description,
+          item_description: item.itemDescription || null,
+          item_code: item.itemCode,
           unit: item.unit,
           quantity: item.quantity,
           unit_cost: item.costRaw ? item.costRaw : null,
@@ -843,6 +965,8 @@ export async function recordInspection(
 export interface DeliveryDetailItem {
   id: string
   item_name: string
+  item_description: string | null
+  item_code: string | null
   unit: string | null
   quantity: number
   unit_cost: number | null
@@ -938,6 +1062,8 @@ export async function getDeliveryDetails(
       items: delivery.items.map((item) => ({
         id: item.id,
         item_name: item.item_name,
+        item_description: item.item_description,
+        item_code: item.item_code,
         unit: item.unit,
         quantity: item.quantity,
         unit_cost: item.unit_cost ? Number(item.unit_cost) : null,

@@ -1,10 +1,19 @@
 import "server-only";
 
 import ExcelJS from "exceljs";
-import { HEADER_MIN_SCORE, canonicalField, normalizeHeader, scoreHeaderRow } from "./aliases";
+import {
+  HEADER_MIN_SCORE,
+  canonicalField,
+  layoutFingerprint,
+  monthColumns,
+  normalizeHeader,
+  scoreHeaderRow,
+  type SynonymMap,
+} from "./aliases";
 import { clean, rawText } from "./cells";
 import { parseMoneyToCentavos } from "./money";
 import { parseQuantityText } from "./qtyText";
+import { detectColumnValues } from "./value-columns";
 import type {
   CanonicalPpmpRow,
   LineVariant,
@@ -19,6 +28,10 @@ export interface ParseContext {
   fileHash8: string;
   fiscalYear: number | null;
   officeDefault: string | null;
+  /** Editable header spelling -> parser field, merged with the built-ins. */
+  synonyms?: SynonymMap;
+  /** Saved per-office override: canonical field -> exact header label. */
+  columnMapping?: Record<string, string | null>;
 }
 
 export interface LineParseStats {
@@ -40,6 +53,10 @@ export interface LineParseResult {
   /** The header row as recorded in the workbook (label + canonical field). */
   headers: PpmpHeaderColumn[];
   stats: LineParseStats;
+  /** Sum of "Total"/"Subtotal" rows read from the sheet, if any. */
+  declaredTotalCents: number | null;
+  /** Fingerprint of the detected header row (mapping reuse). */
+  fingerprint: string;
 }
 
 const MAX_COLS = 40;
@@ -51,7 +68,9 @@ const MAX_ROW_ISSUES = 200;
 const TYPE_TOKENS = /^(goods|services|goods\/services|civil works|consulting.*|travel|lease.*|infrastructure.*)$/i;
 const SIGNATURE_RE =
   /prepared by|submitted by|reviewed by|approved by|certified correct|recommending approval|noted by/i;
-const TOTAL_RE = /^\s*(total(\s+budget)?|grand\s+total)\b/i;
+const TOTAL_RE =
+  /^\s*((sub\s*)?total(\s+budget)?|grand\s+total|total\s+abc)\b/i;
+const SECTION_CODE_RE = /^\s*\d{1,2}(?:-\d{2}){2,}(?:-\d{3,})?\s*$/;
 /** Real PPMP schedule text: "February 2026", "01/2026", "2026-06-01", "June 2026". */
 const DATE_LIKE_RE =
   /(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{4}|\b\d{1,2}\/\d{4}\b|\b\d{4}-\d{2}-\d{2}\b/i;
@@ -86,6 +105,8 @@ interface ColMap {
   budget: number | null;
   docs: number | null;
   remarks: number | null;
+  pap: number | null;
+  uacs: number | null;
   code: number | null;
   office: number | null;
 }
@@ -112,6 +133,9 @@ interface Candidate {
   delivery: string | null;
   funds: string | null;
   office: string | null;
+  papCode: string | null;
+  uacsCode: string | null;
+  scheduledMonths: number[] | null;
 }
 
 /** Canonical alias-dictionary field -> ColMap key (names differ: e.g. description -> desc). */
@@ -132,6 +156,8 @@ const FIELD_TO_COL: Record<string, keyof ColMap> = {
   budget: "budget",
   docs: "docs",
   remarks: "remarks",
+  pap: "pap",
+  uacs: "uacs",
   code: "code",
   office: "office",
 };
@@ -162,15 +188,19 @@ function headerColumns(
   return out;
 }
 
-function mapHeaderCells(headerRaw: string[]): { map: ColMap; rawByField: Map<string, number> } {
+function mapHeaderCells(
+  headerRaw: string[],
+  synonyms?: SynonymMap
+): { map: ColMap; rawByField: Map<string, number> } {
   const map: ColMap = {
     desc: null, type: null, qty: null, unit: null, price: null, total: null,
     mode: null, preproc: null, start: null, end: null, delivery: null,
-    funds: null, budget: null, docs: null, remarks: null, code: null, office: null,
+    funds: null, budget: null, docs: null, remarks: null,
+    pap: null, uacs: null, code: null, office: null,
   };
   const seen = new Set<string>();
   headerRaw.forEach((raw, i) => {
-    const field = canonicalField(normalizeHeader(raw));
+    const field = canonicalField(normalizeHeader(raw), synonyms);
     if (!field || seen.has(field)) return;
     seen.add(field);
     const key = FIELD_TO_COL[field];
@@ -233,7 +263,93 @@ export async function parseLineSheet(
   const headerRaw: string[] = [];
   const headerRowObj = ws.getRow(headerRow);
   for (let c = 1; c <= MAX_COLS; c++) headerRaw.push(clean(rawText(headerRowObj.getCell(c).value)));
-  const { map } = mapHeaderCells(headerRaw);
+  const { map } = mapHeaderCells(headerRaw, ctx.synonyms);
+  const sheetLastRow = ws.lastRow?.number ?? ws.rowCount;
+
+  // Saved per-office mapping: resolve each canonical field to the exact header
+  // label the user confirmed. Overrides auto-detection only, never invents a
+  // column that is absent from the workbook.
+  if (ctx.columnMapping) {
+    for (const [field, label] of Object.entries(ctx.columnMapping)) {
+      const key = FIELD_TO_COL[field];
+      if (!key || !label) continue;
+      const target = normalizeHeader(label);
+      const idx = headerRaw.findIndex((raw) => normalizeHeader(raw) === target);
+      if (idx >= 0) map[key] = idx;
+    }
+  }
+
+  // Value-based rescue/override: a header can be blank, wrong or merged, so
+  // sample the first data rows and use the shapes of the cells. Only confident
+  // columns are applied, and real header mappings win unless the values
+  // clearly disagree (e.g. a "Unit Price" column that actually holds dates).
+  const sampleGrid: string[][] = [];
+  for (let r = headerRow + 1; r <= Math.min(sheetLastRow, headerRow + 15) && sampleGrid.length < 12; r++) {
+    const row = ws.getRow(r);
+    const values: string[] = [];
+    let hasValue = false;
+    for (let c = 1; c <= MAX_COLS; c++) {
+      const text = clean(rawText(row.getCell(c).value));
+      values.push(text);
+      if (text) hasValue = true;
+    }
+    if (hasValue) sampleGrid.push(values);
+  }
+  const valueScores = detectColumnValues(sampleGrid, MAX_COLS);
+  const usedColumns = () => new Set(Object.values(map).filter((v): v is number => v !== null));
+  const confident = (field: string) =>
+    valueScores
+      .filter((s) => s.field === field && (s.confidence === "high" || s.confidence === "medium"))
+      .sort((a, b) => b.scores[field] - a.scores[field]);
+  const applyValue = (field: string, key: keyof ColMap) => {
+    if (map[key] !== null) return;
+    const hit = confident(field).find((s) => !usedColumns().has(s.index));
+    if (hit) map[key] = hit.index;
+  };
+  applyValue("description", "desc");
+  applyValue("qty", "qty");
+  applyValue("mode", "mode");
+  applyValue("office", "office");
+  applyValue("source_funds", "funds");
+  applyValue("uacs", "uacs");
+  applyValue("code", "code");
+  applyValue("start", "start");
+
+  const moneyColumns = valueScores
+    .filter((s) => s.field === "money")
+    .sort((a, b) => b.scores.money - a.scores.money);
+  const freeMoney = () => moneyColumns.find((s) => !usedColumns().has(s.index));
+  if (map.price === null && map.total === null) {
+    const hit = freeMoney();
+    if (hit) map.total = hit.index;
+  } else if (map.price === null) {
+    const hit = freeMoney();
+    if (hit) map.price = hit.index;
+  }
+
+  // Values override a header that contradicts them.
+  const reassign = (key: keyof ColMap, alternatives: typeof moneyColumns) => {
+    const idx = map[key];
+    if (idx === null) return;
+    const score = valueScores[idx];
+    if (!score) return;
+    const contradiction =
+      (key === "price" || key === "total") && score.scores.date >= 0.8;
+    if (!contradiction) return;
+    const hit = alternatives.find((s) => !usedColumns().has(s.index));
+    if (hit) map[key] = hit.index;
+  };
+  reassign("price", moneyColumns);
+  reassign("total", moneyColumns);
+
+  const qtyColumns = confident("qty");
+  if (map.qty !== null && valueScores[map.qty]?.scores.description >= 0.8) {
+    const hit = qtyColumns.find((s) => !usedColumns().has(s.index));
+    if (hit) map.qty = hit.index;
+  }
+
+  // Monthly-schedule layouts ("Jan Feb Mar ...") give one month per column.
+  const monthCols = monthColumns(headerRaw);
 
   // Positional rescue for split quantity layouts whose price/total/unit
   // header cells are blank (observed in DOPH sheets).
@@ -289,6 +405,7 @@ export async function parseLineSheet(
 
   const variant = detectVariant(map, positionalGuada);
   const headers = headerColumns(headerRaw, map);
+  const fingerprint = layoutFingerprint(headerRaw);
   if (map.desc === null) {
     issues.push({
       severity: "error",
@@ -296,7 +413,7 @@ export async function parseLineSheet(
       code: "HEADER_NO_DESCRIPTION",
       message: `Sheet "${sheetName}" header has no description column; rows cannot be attributed.`,
     });
-    return { rows: [], issues, variant, headers, stats };
+    return { rows: [], issues, variant, headers, stats, declaredTotalCents: null, fingerprint };
   }
 
   const cell = (row: ExcelJS.Row, idx: number | null): string =>
@@ -313,7 +430,8 @@ export async function parseLineSheet(
 
   // Pass 1: coarse classification into candidates.
   const candidates: Candidate[] = [];
-  const lastRow = ws.lastRow?.number ?? ws.rowCount;
+  const lastRow = sheetLastRow;
+  let declaredTotalCents: number | null = null;
   for (let r = headerRow + 1; r <= lastRow; r++) {
     const row = ws.getRow(r);
     const all: string[] = [];
@@ -336,6 +454,13 @@ export async function parseLineSheet(
     const descRaw = cell(row, map.desc);
     const funds = cell(row, map.funds);
     if (TOTAL_RE.test(descRaw) || TOTAL_RE.test(funds)) {
+      const stated =
+        parseMoneyToCentavos(cell(row, map.total)) ??
+        parseMoneyToCentavos(cell(row, map.budget)) ??
+        parseMoneyToCentavos(cell(row, map.price));
+      if (stated !== null) {
+        declaredTotalCents = Math.max(declaredTotalCents ?? 0, stated);
+      }
       stats.skippedTotals++;
       continue;
     }
@@ -362,6 +487,12 @@ export async function parseLineSheet(
       isDateLike(endRaw, cellRaw(row, map.end)) ||
       isDateLike(deliveryRaw, cellRaw(row, map.delivery));
 
+    // Bare section/category codes ("5-02-03-010-01") are not procurement lines.
+    if (SECTION_CODE_RE.test(descRaw) && !qtyStated && !amountsStated && !datesStated) {
+      stats.skippedTotals++;
+      continue;
+    }
+
     if (desc === "") continue; // orphan amounts without a description: skip silently
     if (!qtyStated && !amountsStated && !datesStated) {
       // Category / section header (e.g. "FUEL, OIL AND LUBRICANTS EXPENSES",
@@ -371,7 +502,7 @@ export async function parseLineSheet(
         excelRow: r, descCol: desc, article: null, type: null, qty: null, unit: null,
         qtyText: null, qtyStated: false, qtyNote: null, qtyHead: null, priceCents: null, totalCents: null,
         budgetCents: null, mode: null, start: null, end: null, delivery: null,
-        funds: null, office: null,
+        funds: null, office: null, papCode: null, uacsCode: null, scheduledMonths: null,
       });
       // Mark sections via a sentinel: budget/mode/dates all null + flag in funds.
       candidates[candidates.length - 1].funds = "__SECTION__";
@@ -415,6 +546,12 @@ export async function parseLineSheet(
       typeVal = null;
     }
 
+    const scheduledMonths: number[] = [];
+    for (const [idx, month] of monthCols) {
+      const v = cell(row, idx);
+      if (v !== "" && !/^[-–—]+$/.test(v)) scheduledMonths.push(month);
+    }
+
     candidates.push({
       excelRow: r,
       descCol: desc,
@@ -437,12 +574,20 @@ export async function parseLineSheet(
       delivery: deliveryRaw || null,
       funds: funds || null,
       office: cell(row, map.office) || null,
+      papCode: cell(row, map.pap) || null,
+      uacsCode: cell(row, map.uacs) || cell(row, map.code) || null,
+      scheduledMonths: scheduledMonths.length > 0 ? [...new Set(scheduledMonths)].sort((a, b) => a - b) : null,
     });
   }
 
   // Pass 2: parent (project-shared budget) detection + emission.
   const rows: CanonicalPpmpRow[] = [];
   let currentSection: string | null = null;
+  let fillOffice: string | null = null;
+  let fillMode: string | null = null;
+  let fillFund: string | null = null;
+  let fillBudget: number | null = null;
+  let inLot = false;
   const isSection = (c: Candidate) => c.funds === "__SECTION__";
   const nextBudgetIdx = (from: number): number => {
     for (let j = from + 1; j < candidates.length; j++) {
@@ -455,13 +600,15 @@ export async function parseLineSheet(
     const c = candidates[i];
     if (isSection(c)) {
       currentSection = c.descCol;
+      inLot = false;
+      fillBudget = null;
       continue;
     }
     const description = c.article ?? c.qtyHead ?? c.descCol;
     const project =
       description !== c.descCol ? c.descCol : currentSection !== description ? currentSection : null;
 
-    let budgetScope: "line" | "project-shared" | null = "line";
+    let budgetScope: "line" | "project-shared" | "inherited" | null = "line";
     if (c.budgetCents !== null && c.mode) {
       const nb = nextBudgetIdx(i);
       const end = nb === -1 ? candidates.length : nb;
@@ -478,11 +625,31 @@ export async function parseLineSheet(
       budgetScope = null; // child sharing the parent project budget
     }
 
+    // Forward-fill office, mode and lot budget onto item rows. The budget is
+    // marked "inherited" so spend totals never double-count the lot.
+    if (inLot) {
+      if (!c.office && fillOffice) c.office = fillOffice;
+      if (!c.mode && fillMode) c.mode = fillMode;
+      if (!c.funds && fillFund) c.funds = fillFund;
+      if (budgetScope !== "project-shared" && c.budgetCents === null && fillBudget !== null) {
+        c.budgetCents = fillBudget;
+        budgetScope = "inherited";
+      }
+    }
+    if (budgetScope === "project-shared") {
+      inLot = true;
+      fillOffice = c.office ?? fillOffice;
+      fillMode = c.mode ?? fillMode;
+      fillFund = c.funds ?? fillFund;
+      fillBudget = c.budgetCents;
+    }
+
     const notes: string[] = [];
     if (c.qtyNote) notes.push(c.qtyNote);
     if (c.qty === null && c.qtyStated) notes.push("lump-sum style line without a readable quantity");
     else if (c.qty === null) notes.push("quantity not stated; budget-only line");
     if (budgetScope === null) notes.push("shares the parent project budget shown on the project row");
+    if (budgetScope === "inherited") notes.push("budget inherited from the preceding lot row");
     if (budgetScope === "project-shared") notes.push("project budget shared by following sub-items");
 
     // Total cross-check where qty + price + total are all present.
@@ -510,6 +677,8 @@ export async function parseLineSheet(
       description,
       project,
       type: c.type,
+      pap_code: c.papCode,
+      uacs_code: c.uacsCode,
       qty: c.qty,
       unit: c.unit,
       qty_text: c.qtyText,
@@ -521,6 +690,7 @@ export async function parseLineSheet(
       start: c.start,
       end: c.end,
       delivery: c.delivery,
+      scheduled_months: c.scheduledMonths,
       source_funds: c.funds,
       office: c.office || ctx.officeDefault,
       fiscal_year: ctx.fiscalYear,
@@ -539,5 +709,5 @@ export async function parseLineSheet(
     stats.lines++;
   }
 
-  return { rows, issues, variant, headers, stats };
+  return { rows, issues, variant, headers, stats, declaredTotalCents, fingerprint };
 }

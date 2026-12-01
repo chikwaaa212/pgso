@@ -58,7 +58,7 @@ Inputs per asset: `condition`, `status`, `date_acquired`, `unit_cost` / `total_c
 | `DISPOSE_UNSERVICEABLE` | Condition classifies as unserviceable and no open repair | Disposal review | High |
 | `REPAIR_OR_REPLACE` | Condition unserviceable with an open repair | Compare repair quote vs replacement cost | High |
 | `REPLACE_REPAIR_HEAVY` | ≥ 3 repairs in 12 months **or** repair spend ≥ 50% of recorded asset cost | Replacement review | Medium |
-| `RETIRED_DOCUMENTATION` | `status = 'retired'`, no disposal-related document on file | Verify disposal paperwork | Low |
+| `DISPOSED_DOCUMENTATION` | `status = 'disposed'`, no disposal-related document on file | Verify disposal paperwork | Low |
 
 Evidence always includes property number, condition, age, repair count, repair spend, and recorded cost. Replacement recommendations must never invent a useful life.
 

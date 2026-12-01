@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Loader2, QrCode, UserRound } from "lucide-react";
+import { ChevronLeft, ChevronRight, Loader2, QrCode, ScanLine } from "lucide-react";
 import { getAssetUnits, type AssetUnitRow } from "@/app/personnel/assets/actions";
 import { cn } from "@/lib/utils";
+import qr from "@/app/personnel/issues/qr-record.module.css";
 
 interface Props {
   recordId: string;
@@ -11,6 +12,23 @@ interface Props {
   fallbackQr?: string;
   fallbackCode?: string | null;
   className?: string;
+}
+
+/** Assigned pieces lead so the QR on screen belongs to the current holder. */
+function sortUnits(rows: AssetUnitRow[]): AssetUnitRow[] {
+  const time = (value: string | null) => {
+    if (!value) return 0;
+    const t = Date.parse(value);
+    return Number.isNaN(t) ? 0 : t;
+  };
+  return [...rows].sort((a, b) => {
+    const aAssigned = a.assigned_to || a.status === "assigned" ? 1 : 0;
+    const bAssigned = b.assigned_to || b.status === "assigned" ? 1 : 0;
+    if (aAssigned !== bAssigned) return bAssigned - aAssigned;
+    const byAssigned = time(b.assigned_at) - time(a.assigned_at);
+    if (byAssigned !== 0) return byAssigned;
+    return time(a.created_at) - time(b.created_at);
+  });
 }
 
 function fmtDate(value: string | null): string | null {
@@ -23,14 +41,6 @@ function fmtDate(value: string | null): string | null {
     day: "numeric",
     timeZone: "Asia/Manila",
   });
-}
-
-function tone(status: string | null): string {
-  const s = (status ?? "").toLowerCase();
-  if (s === "available") return "bg-emerald-50 text-emerald-700 ring-emerald-200";
-  if (s === "assigned" || s === "in use") return "bg-blue-50 text-blue-700 ring-blue-200";
-  if (s === "maintenance") return "bg-amber-50 text-amber-700 ring-amber-200";
-  return "bg-slate-100 text-slate-600 ring-slate-200";
 }
 
 /**
@@ -51,11 +61,17 @@ export function AssetUnitsList({ recordId, fallbackQr, fallbackCode, className }
       ? state
       : { recordId, units: null as AssetUnitRow[] | null, error: false };
 
+  // One QR at a time, like the issued-items record. The record id is part of
+  // the state so a page from the previous asset never carries over.
+  const [pager, setPager] = useState({ recordId, index: 0 });
+  const unitIndex = pager.recordId === recordId ? pager.index : 0;
+  const setUnitIndex = (index: number) => setPager({ recordId, index });
+
   useEffect(() => {
     let alive = true;
     getAssetUnits(recordId)
       .then((rows) => {
-        if (alive) setState({ recordId, units: rows, error: false });
+        if (alive) setState({ recordId, units: sortUnits(rows), error: false });
       })
       .catch(() => {
         if (alive) setState((prev) => ({ ...prev, recordId, units: [], error: true }));
@@ -107,58 +123,98 @@ export function AssetUnitsList({ recordId, fallbackQr, fallbackCode, className }
     );
   }
 
+  const safeIndex = Math.min(unitIndex, units.length - 1);
+  const unit = units[safeIndex];
+  if (!unit) return null;
+  const hasPager = units.length > 1;
+
   return (
-    <div className={cn("max-h-[55dvh] space-y-2 overflow-y-auto pr-1", className)}>
-      <p className="text-[11px] font-medium text-slate-500">
-        {units.length} tracked piece{units.length === 1 ? "" : "s"} · each has its own item code and QR tag
-      </p>
-      {units.map((unit) => (
-        <div
-          key={unit.id}
-          className="flex items-center gap-3 rounded-md border border-slate-200 bg-white p-2.5"
-        >
-          {unit.qr_data_url ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={unit.qr_data_url}
-              alt={`QR code for ${unit.item_code}`}
-              width={72}
-              height={72}
-              className="h-[72px] w-[72px] shrink-0"
-              loading="lazy"
-              decoding="async"
-            />
-          ) : (
-            <span className="flex h-[72px] w-[72px] shrink-0 items-center justify-center rounded border border-dashed border-slate-300 text-slate-400">
-              <QrCode size={18} aria-hidden="true" />
-            </span>
-          )}
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <code className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-navy-900">
-                {unit.item_code}
-              </code>
-              <span
+    <div className={cn(qr.unitsRoot, "flex w-full flex-col self-stretch", className)}>
+      {hasPager ? (
+        <div className={qr.lineNav}>
+          <button
+            type="button"
+            className={qr.lineNavBtn}
+            onClick={() => setUnitIndex(Math.max(0, safeIndex - 1))}
+            disabled={safeIndex === 0}
+            aria-label="Previous item"
+            title="Previous item"
+          >
+            <ChevronLeft size={14} aria-hidden="true" />
+            Prev
+          </button>
+          <span className={qr.lineNavCount} aria-live="polite">
+            Item <strong>{safeIndex + 1}</strong> of {units.length}
+          </span>
+          <button
+            type="button"
+            className={qr.lineNavBtn}
+            onClick={() => setUnitIndex(Math.min(units.length - 1, safeIndex + 1))}
+            disabled={safeIndex >= units.length - 1}
+            aria-label="Next item"
+            title="Next item"
+          >
+            Next
+            <ChevronRight size={14} aria-hidden="true" />
+          </button>
+        </div>
+      ) : null}
+
+      <div className={qr.body}>
+        <div className={qr.qrPanel}>
+          <div className={qr.qrFrame}>
+            {unit.qr_data_url ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={unit.qr_data_url}
+                alt={`QR code for ${unit.item_code}`}
+                width={120}
+                height={120}
+                loading="lazy"
+                decoding="async"
+              />
+            ) : (
+              <span className="flex h-[7.5rem] w-[7.5rem] items-center justify-center text-slate-400">
+                <QrCode size={28} aria-hidden="true" />
+              </span>
+            )}
+          </div>
+          <p className={qr.scanHint}>
+            <ScanLine size={14} aria-hidden="true" /> Scan to verify
+          </p>
+          <p className={qr.refCode} title={unit.item_code}>
+            {unit.item_code}
+          </p>
+        </div>
+
+        <dl className={qr.details}>
+          {(
+            [
+              { key: "Item code", value: unit.item_code },
+              { key: "Status", value: unit.status ?? "available" },
+              { key: "Holder", value: unit.holder_name ?? "Unassigned — on hand" },
+              {
+                key: "Assigned",
+                value: unit.assigned_at ? fmtDate(unit.assigned_at) : "—",
+              },
+              { key: "Condition", value: unit.condition ?? "—" },
+            ] as const
+          ).map(({ key, value }) => (
+            <div key={key} className={qr.detailRow}>
+              <dt className={qr.detailKey}>{key}</dt>
+              <dd
                 className={cn(
-                  "rounded-full px-1.5 py-0.5 text-[10px] font-semibold capitalize ring-1",
-                  tone(unit.status)
+                  qr.detailValue,
+                  (value === "—" || !value) && qr.detailValueMuted,
+                  key === "Status" && "capitalize"
                 )}
               >
-                {unit.status ?? "available"}
-              </span>
+                {value || "—"}
+              </dd>
             </div>
-            <p className="mt-1 flex items-center gap-1 truncate text-xs text-slate-700">
-              <UserRound size={11} aria-hidden="true" className="shrink-0 text-slate-400" />
-              {unit.holder_name ?? "Unassigned — on hand"}
-            </p>
-            {unit.assigned_at ? (
-              <p className="text-[10px] text-slate-500">Assigned {fmtDate(unit.assigned_at)}</p>
-            ) : unit.condition ? (
-              <p className="text-[10px] capitalize text-slate-500">{unit.condition}</p>
-            ) : null}
-          </div>
-        </div>
-      ))}
+          ))}
+        </dl>
+      </div>
     </div>
   );
 }

@@ -18,7 +18,8 @@ import { ensureAssetUnits } from "@/lib/asset-units";
 import { ASSET_EXCEL_HEADERS, ASSET_TEMPLATE_SHEET } from "@/lib/asset-excel";
 import { findCatalogEntry, getActiveCatalogEntries, resolveUnitName, ensureCatalogEntry } from "@/lib/master-data";
 import { classifyCondition } from "@/lib/reporting";
-import { ACCOUNT_CODE_PREFIX, nextAccountCode } from "@/lib/account-code";
+import { isDisposedAssetStatus, resolveAssetCondition } from "@/lib/asset-condition";
+import { randomAccountCode } from "@/lib/account-code";
 import { fetchCustomBags, type CustomBag } from "./custom-fields";
 
 export interface EditState {
@@ -214,6 +215,12 @@ export interface UnifiedAssetRow {
   qr_data_url: string;
   /** Employees issued this item (via PAR/ICS or the holder flag). */
   assignees: AssetAssignee[];
+  /**
+   * A repair ticket for this item is still pending / in progress. The stored
+   * status can be stale (a later issuance or transfer may have overwritten
+   * "maintenance"), so the registry treats an open ticket as Maintenance.
+   */
+  open_repair?: boolean;
   /** User-defined column values, keyed by custom field key. */
   custom_fields: CustomBag;
 }
@@ -374,7 +381,7 @@ export async function getAsset(id: string): Promise<AssetRow | null> {
       location: a.location,
       total_cost: a.total_cost !== null && a.total_cost !== undefined ? Number(a.total_cost) : null,
       remarks: a.remarks,
-      condition: a.condition,
+      condition: resolveAssetCondition(a.condition, a.status),
       unit_cost: a.unit_cost !== null && a.unit_cost !== undefined ? Number(a.unit_cost) : null,
       end_user: a.end_user,
       brand: a.brand,
@@ -502,6 +509,13 @@ export async function updateAsset(
     (data["status"] === null || data["status"] === "available")
   ) {
     data["status"] = "maintenance"
+  }
+
+  // Disposal is terminal: a disposed record is always unserviceable.
+  const effectiveStatus =
+    typeof data["status"] === "string" ? data["status"] : before.status ?? null
+  if (isDisposedAssetStatus(effectiveStatus)) {
+    data["condition"] = "unserviceable"
   }
 
   try {
@@ -635,6 +649,8 @@ export async function updateStock(
       } catch { /* audit never blocks */ }
     }).catch(() => {});
     revalidatePath("/personnel/assets");
+    revalidatePath(`/personnel/stocks/${id}`);
+    // Legacy stock-tag URL still redirects here; keep it fresh too.
     revalidatePath(`/personnel/assets/stock/${id}`);
     return { success: true, record: updated };
   } catch (e) {
@@ -740,7 +756,9 @@ export async function getUnifiedAssetsPage(
   const condition = (opts.condition ?? 'all').trim().toLowerCase()
   const unit = (opts.unit ?? 'all').trim().toLowerCase()
   const category = (opts.category ?? 'all').trim().toLowerCase()
-  const origin = (opts.origin ?? 'added').trim().toLowerCase() === 'inspected' ? 'inspected' : 'added'
+  const rawOrigin = (opts.origin ?? 'added').trim().toLowerCase()
+  const origin =
+    rawOrigin === 'inspected' ? 'inspected' : rawOrigin === 'all' ? 'all' : 'added'
   const slim = opts.slim === true
   // Fail-closed before cache: employee/anon never reach the global pool,
   // so one role never receives another role's cached page.
@@ -763,10 +781,13 @@ export async function getUnifiedAssetsPage(
         // status 'available'): a status/condition filter excludes the branch,
         // matching the old in-memory semantics exactly.
         const inspected = origin === 'inspected'
-        // Origin tabs: `added` is the asset register (assets table only);
-        // `inspected` shows asset-kind lots stocked by a passed inspection.
+        // `all` merges both origins into one registry list (asset records plus
+        // the asset-kind lots a passed inspection fed).
+        const everything = origin === 'all'
+        // `added` is the asset register (assets table only); `inspected` shows
+        // asset-kind lots stocked by a passed inspection.
         const wantAssets = !inspected && (source === 'all' || source === 'asset')
-        const wantStocks = inspected || source === 'all' || source === 'stock'
+        const wantStocks = inspected || everything || source === 'all' || source === 'stock'
         // Inspected lots are inventory rows; their condition/status live on the
         // linked asset record (same id) once the lot has been edited.
         if (!wantAssets && !wantStocks) return empty
@@ -775,17 +796,22 @@ export async function getUnifiedAssetsPage(
 
         const assetConds: InstanceType<typeof Prisma.Sql>[] = []
         if (status !== 'all') assetConds.push(Prisma.sql`lower(a.status) = ${status}`)
-        if (condition !== 'all') assetConds.push(Prisma.sql`lower(a.condition) = ${condition}`)
+        if (condition !== 'all')
+          assetConds.push(
+            Prisma.sql`(CASE WHEN lower(COALESCE(a.status, '')) IN ('disposed', 'retired', 'condemned') THEN 'unserviceable' ELSE lower(a.condition) END) = ${condition}`
+          )
         if (unit !== 'all') assetConds.push(Prisma.sql`lower(a.unit) = ${unit}`)
         if (category !== 'all') assetConds.push(Prisma.sql`lower(a.category) = ${category}`)
         const stockConds: InstanceType<typeof Prisma.Sql>[] = []
         if (status !== 'all')
           stockConds.push(Prisma.sql`lower(COALESCE((SELECT a2.status FROM assets a2 WHERE a2.id = s.id LIMIT 1), 'available')) = ${status}`)
         if (condition !== 'all')
-          stockConds.push(Prisma.sql`lower(COALESCE((SELECT a2.condition FROM assets a2 WHERE a2.id = s.id LIMIT 1), '')) = ${condition}`)
+          stockConds.push(
+            Prisma.sql`(CASE WHEN lower(COALESCE((SELECT a2.status FROM assets a2 WHERE a2.id = s.id LIMIT 1), '')) IN ('disposed', 'retired', 'condemned') THEN 'unserviceable' ELSE lower(COALESCE((SELECT a2.condition FROM assets a2 WHERE a2.id = s.id LIMIT 1), '')) END) = ${condition}`
+          )
         if (unit !== 'all') stockConds.push(Prisma.sql`lower(s.unit) = ${unit}`)
         if (category !== 'all') stockConds.push(Prisma.sql`lower(s.category) = ${category}`)
-        if (inspected) {
+        if (inspected || everything) {
           // Asset-kind lots only, and only those a passed inspection fed —
           // the same (item_name, unit) match stocking uses.
           stockConds.push(Prisma.sql`s.delivery_kind = 'asset'`)
@@ -965,7 +991,7 @@ export async function getUnifiedAssetsPage(
               } as StockRow),
               // Condition/status come from the linked asset record (same id);
               // mapStockToUnified defaults them for un-edited lots.
-              condition: r.condition,
+              condition: resolveAssetCondition(r.condition, r.status),
               status: r.status ?? 'available',
             }
           }
@@ -984,7 +1010,7 @@ export async function getUnifiedAssetsPage(
             location: r.location,
             total_cost: num(r.total_cost),
             remarks: r.remarks,
-            condition: r.condition,
+            condition: resolveAssetCondition(r.condition, r.status),
             unit_cost: num(r.unit_cost),
             end_user: r.end_user,
             brand: r.brand,
@@ -1147,13 +1173,18 @@ export async function getUnifiedAssetsPage(
             /* keep rows without assignee detail */
           }
         }
+        // Open repair tickets — the registry's Maintenance truth. A repair
+        // vehicle can be overwritten later (an issuance flips the stored
+        // status to "in use", a transfer moves the holder), so the list also
+        // checks the ticket queue instead of trusting the status column alone.
+        const rowsWithRepairs = await withOpenRepair(enriched)
         if (slim) {
-          const slimRows = enriched.map((a) => ({ ...a, qr_data_url: '' }))
+          const slimRows = rowsWithRepairs.map((a) => ({ ...a, qr_data_url: '' }))
           return { rows: slimRows, data: slimRows, total, page: safePage, pageSize, totalPages }
         }
         // Hydrate QR only for the visible window (10).
         const rows = await Promise.all(
-          enriched.map(async (a) => ({
+          rowsWithRepairs.map(async (a) => ({
             ...a,
             qr_data_url:
               a.source === 'asset'
@@ -1169,6 +1200,33 @@ export async function getUnifiedAssetsPage(
     },
     { page, pageSize, q, status, source, condition, unit, category, origin, slim }
   )
+}
+
+/**
+ * Flag rows whose repair ticket is still pending / in progress. The stored
+ * `status` can be stale — an issuance flips it to "in use" or a transfer moves
+ * the holder — so the registry treats an open ticket as Maintenance.
+ * Best-effort: a missing repairs table leaves the stored status in charge.
+ */
+async function withOpenRepair(
+  rows: UnifiedAssetRow[]
+): Promise<UnifiedAssetRow[]> {
+  if (rows.length === 0) return rows
+  try {
+    const ids = rows.map((row) => row.id)
+    const open = await prisma.$queryRaw<Array<{ asset_id: string }>>`
+      SELECT asset_id::text AS asset_id
+      FROM repairs
+      WHERE asset_id = ANY(${ids}::uuid[])
+        AND lower(COALESCE(status, 'pending')) IN ('pending', 'in_progress')`
+    if (open.length === 0) return rows
+    const openSet = new Set(open.map((r) => r.asset_id))
+    return rows.map((row) =>
+      openSet.has(row.id) ? { ...row, open_repair: true } : row
+    )
+  } catch {
+    return rows
+  }
 }
 
 /**
@@ -1188,16 +1246,44 @@ async function withCatalogLabels(row: UnifiedAssetRow): Promise<UnifiedAssetRow>
   }
 }
 
+/**
+ * Stock lots take their title from Master Data → Stock titles, never from the
+ * asset catalog. When the stored title is missing, resolve the stock type by
+ * the lot's category/type, then fall back to that type name.
+ */
+async function withStockTitle(row: UnifiedAssetRow): Promise<UnifiedAssetRow> {
+  if (row.account_title) return row;
+  const matches = [
+    row.category ? { name: { equals: row.category, mode: 'insensitive' as const } } : null,
+    row.category ? { asset_type: { equals: row.category, mode: 'insensitive' as const } } : null,
+    row.category ? { account_title: { equals: row.category, mode: 'insensitive' as const } } : null,
+  ].filter((m): m is NonNullable<typeof m> => m !== null);
+  const stockType = matches.length
+    ? await prisma.stockType
+        .findFirst({
+          where: { status: 'active', deleted_at: null, OR: matches },
+          select: { name: true, account_title: true },
+        })
+        .catch(() => null)
+    : null;
+  const title = stockType?.account_title?.trim() || stockType?.name || row.category || null;
+  return title ? { ...row, account_title: title } : row;
+}
+
 export async function getUnifiedAsset(id: string): Promise<UnifiedAssetRow | null> {
   try {
     const asset = await getAsset(id);
     if (asset) {
-      return withCatalogLabels(mapAssetToUnified(asset));
+      const row = await withCatalogLabels(mapAssetToUnified(asset));
+      const [withRepair] = await withOpenRepair([row]);
+      return withRepair;
     }
 
     const stock = await getStock(id);
     if (stock) {
-      return withCatalogLabels(mapStockToUnified(stock));
+      const row = await withStockTitle(mapStockToUnified(stock));
+      const [withRepair] = await withOpenRepair([row]);
+      return withRepair;
     }
 
     return null;
@@ -1251,22 +1337,37 @@ export async function getAssetUnits(recordId: string): Promise<AssetUnitRow[]> {
           asset.quantity === inventory.quantity));
     if (!asset && !inventory) return [];
 
-    const units = await prisma.assetUnit
-      .findMany({
-        where: useAsset ? { asset_id: asset!.id } : { inventory_id: inventory!.id },
-        orderBy: [{ assigned_at: "desc" }, { created_at: "asc" }],
-        take: 500,
-        select: {
-          id: true,
-          item_code: true,
-          status: true,
-          condition: true,
-          assigned_to: true,
-          assigned_at: true,
-          created_at: true,
-        },
-      })
-      .catch(() => []);
+    const unitSelect = {
+      id: true,
+      item_code: true,
+      status: true,
+      condition: true,
+      assigned_to: true,
+      assigned_at: true,
+      created_at: true,
+    } as const;
+    // Assigned pieces first: Postgres orders DESC NULLS FIRST by default, so
+    // nulls must be sent last explicitly or the pager opens on an unassigned
+    // piece instead of the one the employee currently holds.
+    const unitOrder = [
+      { assigned_at: { sort: "desc", nulls: "last" } },
+      { created_at: "asc" },
+    ] as const;
+    const readUnits = (where: { asset_id: string } | { inventory_id: string }) =>
+      prisma.assetUnit
+        .findMany({ where, orderBy: [...unitOrder], take: 500, select: unitSelect })
+        .catch(() => []);
+    let units = await readUnits(
+      useAsset ? { asset_id: asset!.id } : { inventory_id: inventory!.id }
+    );
+    // Quantity drift can point us at a ref that has no pieces even though the
+    // linked record still holds them. Fall back to that record instead of
+    // showing the stock-level QR as if it were a per-piece tag.
+    if (units.length === 0 && asset && inventory) {
+      units = await readUnits(
+        useAsset ? { inventory_id: inventory.id } : { asset_id: asset.id }
+      );
+    }
 
     const holderIds = [
       ...new Set(units.map((u) => u.assigned_to).filter((v): v is string => !!v)),
@@ -1710,23 +1811,46 @@ export async function updateUnifiedAsset(
   // Master Data row so edits can't desync the triple. A code that isn't in the
   // catalog yet is added from the values just submitted (existing rows are
   // never edited), so saving never waits on a Super Admin.
-  if (data["account_code"] !== undefined && data["account_code"] !== null) {
-    const code = String(data["account_code"]).trim();
-    if (code) {
-      const ensured = await ensureCatalogEntry({
-        code,
-        title: typeof data["account_title"] === "string" ? data["account_title"] : null,
-        type: typeof data["category"] === "string" ? data["category"] : null,
-        name: typeof data["account_name"] === "string" ? data["account_name"] : null,
-        createdBy: actor.userId,
-      });
-      if (!ensured.ok) {
-        return { success: false, error: ensured.error };
+  // Stock lots keep their title in Master Data → Stock titles, not the asset
+  // catalog. Only asset records sync the code/title/type triple into the
+  // catalog; a stock edit must never create or snap to a catalog title.
+  if (source !== "stock") {
+    if (data["account_code"] !== undefined && data["account_code"] !== null) {
+      const code = String(data["account_code"]).trim();
+      if (code) {
+        const ensured = await ensureCatalogEntry({
+          code,
+          title: typeof data["account_title"] === "string" ? data["account_title"] : null,
+          type: typeof data["category"] === "string" ? data["category"] : null,
+          name: typeof data["account_name"] === "string" ? data["account_name"] : null,
+          createdBy: actor.userId,
+        });
+        if (!ensured.ok) {
+          return { success: false, error: ensured.error };
+        }
+        data["account_code"] = ensured.entry.code;
+        data["account_title"] = ensured.entry.title;
+        data["category"] = ensured.entry.type;
       }
-      data["account_code"] = ensured.entry.code;
-      data["account_title"] = ensured.entry.title;
-      data["category"] = ensured.entry.type;
     }
+  } else if (typeof data["account_title"] === "string" && data["account_title"].trim()) {
+    // Snap a stock title to its approved name when it matches one; legacy
+    // titles that are no longer in Master Data are left untouched.
+    const submitted = data["account_title"].trim();
+    const stockTitle = await prisma.stockType
+      .findFirst({
+        where: {
+          status: "active",
+          deleted_at: null,
+          OR: [
+            { name: { equals: submitted, mode: "insensitive" } },
+            { account_title: { equals: submitted, mode: "insensitive" } },
+          ],
+        },
+        select: { name: true },
+      })
+      .catch(() => null);
+    if (stockTitle) data["account_title"] = stockTitle.name;
   }
   if (data["unit"] !== undefined && data["unit"] !== null) {
     const unitRaw = String(data["unit"]).trim();
@@ -1752,6 +1876,7 @@ export async function updateUnifiedAsset(
         assigned_to: true,
         quantity: true,
         condition: true,
+        status: true,
       },
     })
     .catch(() => null);
@@ -1769,6 +1894,13 @@ export async function updateUnifiedAsset(
     data["status"] = "maintenance";
   }
 
+  // Disposal is terminal: a disposed record is always unserviceable.
+  const effectiveStatus =
+    typeof data["status"] === "string" ? data["status"] : before?.status ?? null;
+  if (isDisposedAssetStatus(effectiveStatus)) {
+    data["condition"] = "unserviceable";
+  }
+
   // An issued unit is owned by its PAR/ICS. Quantity, unit, status and end
   // user must stay in sync with the accountability document, so they are not
   // editable once the item is assigned — the stored values win.
@@ -1780,7 +1912,7 @@ export async function updateUnifiedAsset(
   const stockRow =
     source === "stock"
       ? await prisma.inventoryItem
-          .findUnique({ where: { id }, select: { quantity: true } })
+          .findUnique({ where: { id }, select: { quantity: true, custom_fields: true } })
           .catch(() => null)
       : null;
   const assigned =
@@ -1819,6 +1951,18 @@ export async function updateUnifiedAsset(
       stockData["total_cost"] = totalCostRaw ? Number(totalCostRaw) : null;
       const received = formData.get("date_received");
       stockData["updated_at"] = received ? new Date(received as string) : undefined;
+      // Inventory has no title column: keep the stock title in custom_fields
+      // so the record view and ICS issuances can display it.
+      if (typeof data["account_title"] === "string" && data["account_title"].trim()) {
+        const bag =
+          stockRow?.custom_fields && typeof stockRow.custom_fields === "object"
+            ? (stockRow.custom_fields as Record<string, unknown>)
+            : {};
+        stockData["custom_fields"] = {
+          ...bag,
+          account_title: data["account_title"].trim(),
+        };
+      }
       if (Object.keys(stockData).length > 0) {
         await prisma.inventoryItem.update({
           where: { id },
@@ -1896,6 +2040,118 @@ export async function updateUnifiedAsset(
   }
 }
 
+export interface DisposeAssetState {
+  success?: boolean;
+  error?: string;
+}
+
+/**
+ * Row-level disposal from the registry list. Only unserviceable or
+ * maintenance records may be disposed — the button that calls this is shown
+ * for those rows alone, and the guard below re-checks it so a crafted request
+ * cannot dispose a healthy asset. Disposal is terminal for issuance: status
+ * 'disposed' and any holder is released, matching the disposal-approval path
+ * in requests/actions.ts.
+ */
+export async function disposeAsset(
+  id: string,
+  source?: string | null
+): Promise<DisposeAssetState> {
+  const assetId = String(id ?? "").trim().slice(0, 36);
+  if (!assetId) return { success: false, error: "Missing asset id." };
+
+  let actor: { userId: string | null };
+  try {
+    const { requirePersonnelScope } = await import("@/lib/personnel-scope");
+    actor = await requirePersonnelScope();
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "Not authenticated.";
+    return {
+      success: false,
+      error: msg.startsWith("Forbidden")
+        ? "Forbidden: Personnel only."
+        : "Not authenticated.",
+    };
+  }
+
+  const before = await prisma.asset
+    .findUnique({
+      where: { id: assetId },
+      select: {
+        id: true,
+        account_code: true,
+        article: true,
+        status: true,
+        condition: true,
+        assigned_to: true,
+      },
+    })
+    .catch(() => null);
+
+  if (!before) {
+    return { success: false, error: "Asset not found." };
+  }
+  const statusKey = (before.status ?? "").trim().toLowerCase();
+  if (statusKey === "disposed") {
+    return { success: true };
+  }
+  // Unserviceable units and units under maintenance are both out of service;
+  // only those may be disposed.
+  if (
+    classifyCondition(before.condition) !== "unserviceable" &&
+    statusKey !== "maintenance"
+  ) {
+    return {
+      success: false,
+      error: "Only unserviceable or maintenance assets can be disposed.",
+    };
+  }
+
+  try {
+    const updated = await prisma.asset.update({
+      where: { id: assetId },
+      data: { status: "disposed", condition: "unserviceable", assigned_to: null },
+      select: { id: true, account_code: true, article: true, status: true },
+    });
+    // Per-piece tags follow the parent record so a disposed lot's units can no
+    // longer be handed out or scanned into an issuance.
+    await prisma.assetUnit
+      .updateMany({
+        where: { asset_id: assetId },
+        data: { status: "disposed", condition: "unserviceable" },
+      })
+      .catch(() => {});
+
+    void import("@/lib/audit")
+      .then((m) =>
+        m
+          .writeAuditLog({
+            userId: actor.userId!,
+            action: "asset:dispose",
+            module: "assets",
+            details: {
+              purpose: `Disposed asset ${before.account_code ?? assetId.slice(0, 8)}`,
+              reference_id: assetId,
+              source: source ?? "asset",
+              before,
+              after: updated,
+            },
+          })
+          .catch(() => {})
+      )
+      .catch(() => {});
+
+    revalidatePath("/personnel/assets");
+    revalidatePath("/super-admin/assets");
+    revalidatePath(`/personnel/assets/${assetId}`);
+    revalidatePath(`/super-admin/assets/${assetId}`);
+    return { success: true };
+  } catch (e) {
+    console.error("[disposeAsset]", e);
+    return { success: false, error: "Failed to dispose asset." };
+  }
+}
+
 export interface CreateAssetState {
   success?: boolean;
   error?: string;
@@ -1914,9 +2170,10 @@ function normalizeConditionInput(value: string | null): string | null {
 function normalizeStatusInput(value: string | null): string | null {
   if (!value) return "available";
   const lower = value.toLowerCase().trim();
-  if (["available", "in use", "maintenance", "retired"].includes(lower)) return lower;
+  if (["available", "in use", "maintenance", "disposed"].includes(lower)) return lower;
+  // 'retired' is the legacy value for a disposed asset — fold it forward.
   if (lower.includes("retired") || lower.includes("unservice") || lower.includes("dispos"))
-    return "retired";
+    return "disposed";
   return "available";
 }
 
@@ -1937,41 +2194,27 @@ function coerceStatusForCondition(
 }
 
 /**
- * Allocate a unique AST-xxx-xx-xx code for a manually-added asset. Both the
- * asset registry and the delivery log participate in the sequence so a manual
- * code can never collide with a delivery/inspection code.
+ * Allocate a unique random AST-xxxx-xxxx code for a manually-added asset. Only
+ * the candidate is looked up (two indexed point queries), so this stays fast as
+ * the registry grows. Delivery codes share the same format and are checked too.
  */
 async function allocateAssetAccountCode(): Promise<string | null> {
-  const prefix = ACCOUNT_CODE_PREFIX.asset;
   try {
-    const [assets, deliveries] = await Promise.all([
-      prisma.asset.findMany({
-        where: {
-          OR: [
-            { account_code: { startsWith: `${prefix}-`, mode: "insensitive" } },
-            { property_number: { startsWith: `${prefix}-`, mode: "insensitive" } },
-          ],
-        },
-        select: { account_code: true, property_number: true },
-      }),
-      prisma.delivery.findMany({
-        where: { account_code: { startsWith: `${prefix}-`, mode: "insensitive" } },
-        select: { account_code: true },
-      }),
-    ]);
-    const codes: (string | null)[] = [
-      ...assets.flatMap((a) => [a.account_code, a.property_number]),
-      ...deliveries.map((d) => d.account_code),
-    ];
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const candidate = nextAccountCode("asset", codes);
-      // Guard against a concurrent write that picked the same candidate.
-      const taken = await prisma.asset.findFirst({
-        where: { OR: [{ property_number: candidate }, { account_code: candidate }] },
-        select: { id: true },
-      });
-      if (!taken) return candidate;
-      codes.push(candidate);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const candidate = randomAccountCode("asset");
+      const [assetTaken, deliveryTaken] = await Promise.all([
+        prisma.asset.findFirst({
+          where: {
+            OR: [{ property_number: candidate }, { account_code: candidate }],
+          },
+          select: { id: true },
+        }),
+        prisma.delivery.findFirst({
+          where: { account_code: candidate },
+          select: { id: true },
+        }),
+      ]);
+      if (!assetTaken && !deliveryTaken) return candidate;
     }
     return null;
   } catch (e) {
@@ -2094,8 +2337,9 @@ export async function createAsset(
   };
 
   const qrCode = get("qr_code");
-  const condition = normalizeConditionInput(get("condition"));
-  const status = coerceStatusForCondition(condition, normalizeStatusInput(get("status")));
+  const rawCondition = normalizeConditionInput(get("condition"));
+  const status = coerceStatusForCondition(rawCondition, normalizeStatusInput(get("status")));
+  const condition = resolveAssetCondition(rawCondition, status);
 
   try {
     if (qrCode) {
@@ -2608,19 +2852,21 @@ export async function importAssetsFromExcel(
 
     const condRaw = strVal(at(row, "CONDITION"));
     const statusRaw = strVal(at(row, "STATUS"));
-    const condition = !condRaw
+    const rawCondition = !condRaw
       ? "serviceable"
       : condRaw.toLowerCase().includes("unservice")
         ? "unserviceable"
         : "serviceable";
     const statusLower = (statusRaw ?? "").toLowerCase().trim();
-    const parsedStatus = ["available", "in use", "maintenance", "retired"].includes(statusLower)
+    const parsedStatus = ["available", "in use", "maintenance", "disposed"].includes(statusLower)
       ? statusLower
       : statusLower.includes("retir") || statusLower.includes("unservice") || statusLower.includes("dispos")
-        ? "retired"
+        ? "disposed"
         : "available";
     // Imported unserviceable rows must not land as Available.
-    const status = coerceStatusForCondition(condition, parsedStatus);
+    const status = coerceStatusForCondition(rawCondition, parsedStatus);
+    // A disposed row is always unserviceable.
+    const condition = resolveAssetCondition(rawCondition, status);
 
     // PROPERTY No. must stay unique — a repeated or already-used tag
     // skips the whole row with a message (first occurrence wins).

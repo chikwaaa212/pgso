@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { Card } from "@/components/ui/card";
-import { getDashboardSnapshot } from "./actions";
+import { getDashboardRecommendationCount, getDashboardSnapshot } from "./actions";
 import { useCachedAction } from "@/hooks/use-cached-action";
 import { buildQueryKey } from "@/lib/query-keys";
 import DashboardLoading from "./loading";
@@ -98,6 +98,14 @@ export default function PersonnelDashboard() {
     { staleTime: 60_000 }
   );
 
+  // The recommendations card scans the asset/inventory history, so it is
+  // fetched on its own request instead of blocking the whole snapshot.
+  const { data: recommendationCount } = useCachedAction(
+    buildQueryKey({ module: 'personnel', resource: 'dashboard-recommendations' }),
+    getDashboardRecommendationCount,
+    { staleTime: 60_000 }
+  );
+
   if (loading) {
     return <DashboardLoading />;
   }
@@ -136,7 +144,6 @@ export default function PersonnelDashboard() {
     recentIssuances,
     aging,
     conditions,
-    recommendationCount,
   } = snapshot;
 
   const lowTotal = stats.lowStockCount + stats.outOfStockCount;
@@ -189,18 +196,23 @@ export default function PersonnelDashboard() {
     },
     {
       label: "Recommendations",
-      value: recommendationCount.toLocaleString("en-PH"),
+      value:
+        recommendationCount === undefined
+          ? "…"
+          : recommendationCount.toLocaleString("en-PH"),
       delta:
-        recommendationCount === 0
-          ? "No action flagged"
-          : "Replenishment, replacement, idle",
+        recommendationCount === undefined
+          ? "Loading"
+          : recommendationCount === 0
+            ? "No action flagged"
+            : "Replenishment, replacement, idle",
       href: "/personnel/recommendations",
     },
     {
       label: "PAR / ICS Issued",
       value: stats.totalIssuances.toLocaleString("en-PH"),
       delta: "Accountability docs",
-      href: "/personnel/issuances",
+      href: "/personnel/documents",
     },
     {
       label: "Open Documents",
@@ -658,7 +670,7 @@ export default function PersonnelDashboard() {
           {recentIssuances.length === 0 ? (
             <CardEmptyState
               message="No accountability documents issued yet."
-              action={{ label: "View issuances", href: "/personnel/issuances" }}
+              action={{ label: "View documents", href: "/personnel/documents" }}
             />
           ) : (
             <div className={styles.tableWrap}>
@@ -688,10 +700,10 @@ export default function PersonnelDashboard() {
           {recentIssuances.length > 0 && (
             <div className={styles.panelFooter}>
               <Link
-                href="/personnel/issuances"
+                href="/personnel/documents"
                 className={styles.inspectLink}
               >
-                View issuances
+                View documents
               </Link>
             </div>
           )}

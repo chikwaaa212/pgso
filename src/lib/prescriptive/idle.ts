@@ -17,6 +17,7 @@ import { PRESCRIPTIVE_CONFIG, type PrescriptiveConfig } from './config'
 import { normalizeConsumptionText } from '@/lib/ppmp/analytics/consumption'
 import type { Recommendation } from './types'
 import type { PrescriptiveAsset } from './replacement'
+import { assetCode } from './replacement'
 
 export interface PrescriptiveRequestItem {
   description: string
@@ -36,7 +37,7 @@ export interface PrescriptiveRequest {
 
 function assetLabel(asset: PrescriptiveAsset): string {
   return (
-    asset.propertyNumber?.trim() ||
+    assetCode(asset) ||
     asset.description?.trim() ||
     asset.accountTitle?.trim() ||
     `Asset ${asset.id.slice(0, 8)}`
@@ -140,16 +141,17 @@ export function buildIdleRecommendations(
       group: 'idle',
       rule: match ? 'IDLE_MATCHED_DEMAND' : 'IDLE_AVAILABLE',
       title: match
-        ? `Reassign idle asset to a waiting request — ${label}`
-        : `Redeploy idle asset — ${label}`,
+        ? `Transfer to ${match.employeeName ?? 'the requester'} — ${label}`
+        : `Transfer or dispose — ${label}`,
       subject: asset.description ?? asset.accountTitle ?? label,
+      identifier: assetCode(asset),
       priority: match ? 'high' : 'medium',
       reason: match
-        ? `This asset is available and unassigned and was recorded ${agePhrase}. A pending new-assignment request matches it (${match.employeeName ?? 'employee'}).`
-        : `This asset is available and unassigned and was recorded ${agePhrase}, beyond the ${config.idleDays}-day idle reference window. The system does not store when it became unassigned, so treat this as an age-based prompt to review.`,
+        ? `This asset is available and unassigned; recorded ${agePhrase}. A pending request from ${match.employeeName ?? 'an employee'} matches it.`
+        : `This asset is available and unassigned; recorded ${agePhrase}, past the ${config.idleDays}-day idle reference window. Treat the age as a prompt to review, not a measured idle period.`,
       action: match
-        ? 'Review the pending request and, if the asset fits, prepare a transfer. This page does not create or approve the request.'
-        : 'Review whether another office or employee can use this asset. If not, consider disposal or retention review.',
+        ? 'Prepare a transfer for the pending request.'
+        : 'Check if another office can use it; otherwise dispose.',
       href: match
         ? `${portalBase}/requests?highlight=${encodeURIComponent(match.id)}`
         : assetsHref(portalBase, asset),
@@ -162,7 +164,8 @@ export function buildIdleRecommendations(
   const custody = new Map<string, PrescriptiveAsset[]>()
   for (const asset of assets) {
     if (!asset.assignedTo) continue
-    if ((asset.status ?? '').toLowerCase() === 'retired') continue
+    const status = (asset.status ?? '').toLowerCase()
+    if (status === 'disposed' || status === 'retired') continue
     const key =
       normalized(asset.accountCode) ||
       normalized(asset.accountTitle) ||
@@ -184,14 +187,14 @@ export function buildIdleRecommendations(
       id: `idle:duplicate-custody:${first.assignedTo}:${normalized(first.accountCode ?? first.accountTitle ?? first.description)}`,
       group: 'idle',
       rule: 'DUPLICATE_CUSTODY',
-      title: `Duplicate custody — ${first.assignedToName ?? 'custodian'} holds ${list.length} units`,
+      title: `Transfer excess unit — ${first.assignedToName ?? 'custodian'} holds ${list.length} units`,
       subject: first.accountTitle ?? first.description ?? 'Accountable item',
+      identifier: assetCode(first),
       priority: 'medium',
       reason:
-        `${first.assignedToName ?? 'This custodian'} holds ${list.length} assets of the same accountable item. ` +
-        `Review whether ${excess} unit${excess === 1 ? '' : 's'} can be transferred to another user.`,
-      action:
-        'Check the custody list with the employee and transfer the excess unit if it is not needed.',
+        `${first.assignedToName ?? 'This custodian'} holds ${list.length} units of the same item; ` +
+        `${excess} unit${excess === 1 ? '' : 's'} can go to another user.`,
+      action: 'Transfer the excess unit to another user.',
       href: assetsHref(portalBase, first),
       evidence: [
         {

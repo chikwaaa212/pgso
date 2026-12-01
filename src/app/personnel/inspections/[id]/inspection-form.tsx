@@ -5,28 +5,17 @@ import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import {
   CheckCircle2,
-  XCircle,
   AlertCircle,
   PackageCheck,
   ClipboardList,
-  ShieldCheck,
   ImagePlus,
   LockKeyhole,
   Loader2,
   X,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
-import { Button } from "@/components/ui/button";
-import { DatePicker } from "@/components/ui/date-picker";
 import {
   Select,
   SelectContent,
@@ -34,6 +23,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Button } from "@/components/ui/button";
+import { DatePicker } from "@/components/ui/date-picker";
 import { useToast } from "@/components/ui/toaster";
 import { toast as toastSonner } from "sonner";
 import { CLIENT_CACHE_KEYS, bustClientCache } from "@/lib/client-cache";
@@ -49,12 +40,12 @@ import {
 import { isPassedAllowed, remainingOf, toCumulative } from "@/lib/inspection-rules";
 import { inspectionHref } from "@/lib/inspection-ref";
 import { portalFromPathname } from "@/lib/portal-path";
+import { IarDialog } from "@/components/personnel/IarDialog";
 import { cn } from "@/lib/utils";
 import styles from "./page.module.css";
 
 // ─── Local types ──────────────────────────────────────────────────────────────
 
-type YesNo = "yes" | "no" | "";
 type ItemCheckStatus = "ok" | "short" | "damaged" | "missing" | "";
 
 interface ItemCheck {
@@ -62,15 +53,6 @@ interface ItemCheck {
   status: ItemCheckStatus;
   actualQty: string;
   remarks: string;
-}
-
-interface SupplierChecks {
-  documentsPresent: YesNo;
-  supplierMatches: YesNo;
-  poNumberMatches: YesNo;
-  signaturesPresent: YesNo;
-  packagingIntact: YesNo;
-  sealedOrSecured: YesNo;
 }
 
 type Verdict = "passed" | "failed" | "";
@@ -88,7 +70,6 @@ const ITEM_STATUS_OPTIONS: {
 
 interface InspectionDraft {
   itemChecks: ItemCheck[];
-  supplierChecks: SupplierChecks;
   inspectorName: string;
   inspectionDate: string;
   overallRemarks: string;
@@ -107,37 +88,6 @@ function peso(n: number) {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
-}
-
-function YesNoSelect({
-  id,
-  value,
-  onChange,
-}: {
-  id: string;
-  value: YesNo;
-  onChange: (v: YesNo) => void;
-}) {
-  return (
-    <Select value={value} onValueChange={(v) => onChange(v as YesNo)}>
-      <SelectTrigger id={id} className={styles.select}>
-        <SelectValue placeholder="Select…" />
-      </SelectTrigger>
-      <SelectContent>
-        <SelectItem value="yes">Yes</SelectItem>
-        <SelectItem value="no">No</SelectItem>
-      </SelectContent>
-    </Select>
-  );
-}
-
-function StatusBadge({ value }: { value: YesNo }) {
-  if (!value) return null;
-  return value === "yes" ? (
-    <CheckCircle2 className={styles.iconOk} aria-label="Yes" />
-  ) : (
-    <XCircle className={styles.iconBad} aria-label="No" />
-  );
 }
 
 function SectionHeading({
@@ -205,24 +155,12 @@ export function InspectionForm({
     })
   )
 
-  // Supplier checks
-  const [supplierChecks, setSupplierChecks] = useState<SupplierChecks>({
-    documentsPresent: "",
-    supplierMatches: "",
-    poNumberMatches: "",
-    signaturesPresent: "",
-    packagingIntact: "",
-    sealedOrSecured: "",
-  })
-
   const [inspectorName, setInspectorName] = useState("")
   const [inspectionDate, setInspectionDate] = useState(
     new Date().toISOString().slice(0, 10)
   )
   const [overallRemarks, setOverallRemarks] = useState("")
   const [verdict, setVerdict] = useState<Verdict>("")
-  // Item cross-verification lives in an overlay opened from the supplier card.
-  const [itemsOpen, setItemsOpen] = useState(false)
   const [idempotencyKey] = useState(() => crypto.randomUUID())
   // Documentary photos (optional): uploaded immediately to storage (same
   // bucket + rules as IAR scans); their URLs ride the hidden photoUrlsJson
@@ -235,6 +173,10 @@ export function InspectionForm({
   const photoInputRef = useRef<HTMLInputElement>(null)
   // Guards against a double click before the optimistic navigation lands.
   const submittingRef = useRef(false)
+  const [saving, setSaving] = useState(false)
+  // Auto-opens the AIR header overlay right after a Passed verdict is saved so
+  // the report can be generated without leaving the page.
+  const [airPrompt, setAirPrompt] = useState(false)
 
   const [hydrated, setHydrated] = useState(false)
   const storageKey = `pgso:inspection-draft:${delivery.id}`
@@ -256,10 +198,23 @@ export function InspectionForm({
         if (raw) {
           const draft = JSON.parse(raw) as Partial<InspectionDraft>
           if (Array.isArray(draft.itemChecks) && draft.itemChecks.length > 0) {
-            setItemChecks(draft.itemChecks.map((c) => ({ ...c })))
-          }
-          if (draft.supplierChecks && typeof draft.supplierChecks === 'object') {
-            setSupplierChecks(draft.supplierChecks as SupplierChecks)
+            // Rebuild from the delivery's current lines so a stale draft can
+            // never leave ghost entries (which would keep the verdict card
+            // locked even though every visible item is verified).
+            const saved = new Map(draft.itemChecks.map((c) => [c.id, c]))
+            setItemChecks(
+              delivery.items.map((item) => {
+                const c = saved.get(item.id)
+                return c
+                  ? { ...c }
+                  : {
+                      id: item.id,
+                      status: '' as ItemCheckStatus,
+                      actualQty: String(remainingOf(item)),
+                      remarks: '',
+                    }
+              })
+            )
           }
           if (typeof draft.inspectorName === 'string') setInspectorName(draft.inspectorName)
           if (typeof draft.inspectionDate === 'string') setInspectionDate(draft.inspectionDate)
@@ -299,9 +254,6 @@ export function InspectionForm({
             : ''
         )
 
-        if (existing.supplier_checks) {
-          setSupplierChecks(existing.supplier_checks as unknown as SupplierChecks)
-        }
       }
       setHydrated(true)
     })
@@ -314,7 +266,6 @@ export function InspectionForm({
     try {
       const draft: InspectionDraft = {
         itemChecks,
-        supplierChecks,
         inspectorName,
         inspectionDate: inspectionDate || '',
         overallRemarks,
@@ -329,7 +280,6 @@ export function InspectionForm({
     hydrated,
     storageKey,
     itemChecks,
-    supplierChecks,
     inspectorName,
     inspectionDate,
     overallRemarks,
@@ -339,15 +289,30 @@ export function InspectionForm({
 
   // ── Derived state ────────────────────────────────────────────────────────────
 
-  const allItemsChecked = itemChecks.every((c) => c.status !== "");
-  const allSupplierChecked = Object.values(supplierChecks).every((v) => v !== "");
-  // The inspector/verdict card stays locked until every item has a status.
-  const itemsVerified = itemChecks.length > 0 && allItemsChecked;
+  // A draft restored from localStorage (or an item added after the draft was
+  // written) may not cover every delivery line yet; synthesize a blank check so
+  // the verification table never crashes on `undefined.status`.
+  const checkFor = (item: (typeof delivery.items)[number]): ItemCheck =>
+    itemChecks.find((c) => c.id === item.id) ?? {
+      id: item.id,
+      status: "",
+      actualQty: String(remainingOf(item)),
+      remarks: "",
+    };
 
-  const itemsDone = itemChecks.filter((c) => c.status !== "").length;
-  const supplierDone = Object.values(supplierChecks).filter((v) => v !== "").length;
-  const totalSteps = delivery.items.length + 6 + 1;
-  const doneSoFar = itemsDone + supplierDone + (verdict ? 1 : 0);
+  // Count only the delivery's own lines — a ghost entry from an old draft must
+  // never keep the verdict card locked while every visible item is verified.
+  const allItemsChecked =
+    delivery.items.length > 0 &&
+    delivery.items.every((item) => checkFor(item).status !== "");
+  // The inspector/verdict card stays locked until every item has a status.
+  const itemsVerified = allItemsChecked;
+
+  const itemsDone = delivery.items.filter(
+    (item) => checkFor(item).status !== ""
+  ).length;
+  const totalSteps = delivery.items.length + 1;
+  const doneSoFar = itemsDone + (verdict ? 1 : 0);
   const progressPct = Math.round((doneSoFar / totalSteps) * 100);
 
   // Effective cumulative totals (already-counted + this round's input).
@@ -377,7 +342,6 @@ export function InspectionForm({
     (verdict === "failed" && canReturn);
   const canSubmit =
     itemsVerified &&
-    allSupplierChecked &&
     inspectorName.trim() !== "" &&
     verdictAllowed &&
     !uploading;
@@ -402,11 +366,6 @@ export function InspectionForm({
         toastSonner.error("Photos are still uploading — wait a moment.", topCenter);
       if (!allItemsChecked)
         toastSonner.error("All items must have a status set.", topCenter);
-      if (!allSupplierChecked)
-        toastSonner.error(
-          "All supplier verification questions must be answered.",
-          topCenter
-        );
       if (inspectorName.trim() === "")
         toastSonner.error("Inspector name is required.", topCenter);
       if (verdict === "")
@@ -431,7 +390,9 @@ export function InspectionForm({
     const ref = delivery.id.slice(0, 8).toUpperCase();
     const result = verdict as "passed" | "failed";
 
-    // Instant UI — paint the row, close the form, navigate now.
+    // Paint the list row now; the write runs behind it. Stay on this page so a
+    // Passed verdict can open the AIR header overlay instead of bouncing the
+    // user back to the list.
     upsertPendingInspectionResult({
       deliveryId: delivery.id,
       result,
@@ -439,11 +400,8 @@ export function InspectionForm({
       inspectionDate,
       at: Date.now(),
     });
-    router.push(listHref);
+    setSaving(true);
 
-    // Defer the write to the next task: invoking the server action inside the
-    // submit event can hold the form in a pending state and delay the route
-    // change. The list already shows the optimistic result.
     setTimeout(() => {
       void (async () => {
         let res: Awaited<ReturnType<typeof recordInspection>>;
@@ -456,21 +414,15 @@ export function InspectionForm({
         }
 
         if (res.error) {
-          // Roll the row back to Pending and reopen the draft if the user is
-          // still sitting on the inspections list.
+          // Roll the row back to Pending and keep the form open with answers.
           removePendingInspectionResult(delivery.id);
+          setSaving(false);
           toast({
             title: "Save failed",
             description: res.error,
             variant: "error",
             duration: 8000,
           });
-          if (
-            typeof window !== "undefined" &&
-            window.location.pathname === listHref
-          ) {
-            router.push(inspectionHref(delivery.id, "", portal));
-          }
           submittingRef.current = false;
           return;
         }
@@ -503,6 +455,20 @@ export function InspectionForm({
         });
         // Safety net: the refetched row now matches, drop the overlay.
         setTimeout(() => removePendingInspectionResult(delivery.id), 8_000);
+
+        setSaving(false);
+        if (result === "passed") {
+          // Passed → the delivery is accepted, so prompt for the AIR header
+          // details that fill the printed Acceptance and Inspection Report.
+          setAirPrompt(true);
+          toastSonner.success(
+            "Inspection recorded — fill in the AIR header to generate the report.",
+            { position: "top-center", duration: 4000, closeButton: true }
+          );
+        } else {
+          // Returned to supplier — no AIR to generate; back to the list.
+          router.push(listHref);
+        }
       })();
     }, 0);
   }
@@ -521,7 +487,23 @@ export function InspectionForm({
       if (!Number.isFinite(n) || n < 0) v = "0";
       else if (n > remaining) v = String(remaining);
     }
-    const next = itemChecks.map((c) =>
+    const deliveryItem = delivery.items.find((i) => i.id === itemId);
+    // Drop ghost entries left behind by an old draft before applying the edit.
+    const visible = itemChecks.filter((c) =>
+      delivery.items.some((i) => i.id === c.id)
+    );
+    const base = visible.some((c) => c.id === itemId)
+      ? visible
+      : [
+          ...visible,
+          {
+            id: itemId,
+            status: "" as ItemCheckStatus,
+            actualQty: deliveryItem ? String(remainingOf(deliveryItem)) : "0",
+            remarks: "",
+          },
+        ];
+    const next = base.map((c) =>
       c.id === itemId ? { ...c, [field]: v } : c
     );
     setItemChecks(next);
@@ -545,13 +527,6 @@ export function InspectionForm({
       );
       if (!nextHasMissingOrDamaged) setVerdict("");
     }
-  }
-
-  function updateSupplier<K extends keyof SupplierChecks>(
-    key: K,
-    value: SupplierChecks[K]
-  ) {
-    setSupplierChecks((prev) => ({ ...prev, [key]: value }));
   }
 
   async function onPickPhotos(files: FileList | null) {
@@ -669,6 +644,8 @@ const deliveryRef = delivery.id.slice(0, 8).toUpperCase();
     items: delivery.items.map((item) => ({
       id: item.id,
       item_name: item.item_name,
+      item_description: item.item_description,
+      item_code: item.item_code,
       unit: item.unit,
       quantity: item.quantity,
       unit_cost: item.unit_cost,
@@ -677,7 +654,10 @@ const deliveryRef = delivery.id.slice(0, 8).toUpperCase();
 
   // ── Already inspected (read-only) banner ──────────────────────
 
-  if (alreadyInspected && !isEditable) {
+  // Never swap to the read-only banner while the AIR overlay is open: the
+  // server revalidates the page right after recording, and unmounting this
+  // branch would tear the overlay down before the user can fill it in.
+  if (alreadyInspected && !isEditable && !airPrompt) {
     const tone = delivery.inspection_status === "passed" ? "ok" : "warn";
     const label =
       delivery.inspection_status === "passed"
@@ -780,109 +760,46 @@ const deliveryRef = delivery.id.slice(0, 8).toUpperCase();
         <input type="hidden" name="remarks" value={overallRemarks} />
         <input
           type="hidden"
-          name="supplierChecks"
-          value={JSON.stringify(supplierChecks)}
-        />
-        <input
-          type="hidden"
           name="itemChecks"
           value={JSON.stringify(
-            itemChecks.map((c) => ({
-              itemId: c.id,
-              status: c.status,
-              actualQty:
-                cumulativeChecks.find((t) => t.id === c.id)?.actualQty ?? 0,
-              remarks: c.remarks,
-            }))
+            delivery.items.map((item) => {
+              const c = checkFor(item);
+              return {
+                itemId: c.id,
+                status: c.status,
+                actualQty:
+                  cumulativeChecks.find((t) => t.id === c.id)?.actualQty ?? 0,
+                remarks: c.remarks,
+              };
+            })
           )}
         />
         <input type="hidden" name="idempotencyKey" value={idempotencyKey} />
         <input type="hidden" name="photoUrlsJson" value={JSON.stringify(photos)} />
 
-        {/* ── Section 1: Delivery Record + Supplier & Document Verification ──
-            One review section, two cards side by side: the delivery record
-            (same content as View Details, rendered inline) and the document
-            checklist the inspector answers. */}
-        <div className={styles.reviewGrid}>
-          <DeliveryReceipt delivery={receiptDelivery} maxItems={4} />
+        {/* ── Section 1: Delivery record + item cross-verification ── */}
+        <DeliveryReceipt delivery={receiptDelivery} maxItems={4} />
 
-          <Card className={cn(styles.card, styles.verificationCard)}>
+        <Card
+          id="item-verification"
+          className={cn(styles.card, styles.verificationCard)}
+        >
+          <div className={styles.verifyHead}>
             <SectionHeading
-              icon={<ShieldCheck className="h-5 w-5" />}
-              title="Supplier & Document Verification"
-              subtitle="Answer each question by comparing the physical documents with the system record."
+              icon={<PackageCheck className="h-5 w-5" />}
+              title="Item Cross-Verification"
+              subtitle="Verify each delivered item against the PO quantities."
             />
-            <div className={styles.checkList}>
-              {(
-                [
-                  { key: "documentsPresent" as const, question: "Are the delivery receipt (DR) and PO copy physically present?" },
-                  { key: "supplierMatches"  as const, question: "Does the supplier name on the DR match the PO on record?" },
-                  { key: "poNumberMatches"  as const, question: "Does the PO number printed on the physical DR match the system record?" },
-                  { key: "signaturesPresent" as const, question: "Are the required signatures of the supplier and receiving officer present?" },
-                  { key: "packagingIntact"  as const, question: "Was the packaging intact and undamaged upon receipt?" },
-                  { key: "sealedOrSecured"  as const, question: "Were the items properly sealed or secured during delivery?" },
-                ] as { key: keyof SupplierChecks; question: string }[]
-              ).map(({ key, question }, idx) => (
-                <div key={key} className={styles.checkRow}>
-                  <span className={styles.checkIndex}>{idx + 1}</span>
-                  <p className={styles.checkQuestion}>{question}</p>
-                  <div className={styles.checkControl}>
-                    <YesNoSelect
-                      id={`supplier-${key}`}
-                      value={supplierChecks[key]}
-                      onChange={(v) => updateSupplier(key, v)}
-                    />
-                    <StatusBadge value={supplierChecks[key]} />
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <button
-              type="button"
-              className={styles.crossVerifyBanner}
+            <span
+              className={styles.verifyProgress}
               data-complete={allItemsChecked || undefined}
-              onClick={() => setItemsOpen(true)}
             >
-              <span className={styles.crossVerifyIcon}>
-                <PackageCheck className="h-5 w-5" />
-              </span>
-              <span className={styles.crossVerifyText}>
-                <span className={styles.crossVerifyTitle}>
-                  {allItemsChecked
-                    ? "Review item cross-verification"
-                    : "Start item cross-verification"}
-                </span>
-                <span className={styles.crossVerifySub}>
-                  {allItemsChecked
-                    ? `All ${delivery.items.length} item${delivery.items.length !== 1 ? "s" : ""} verified — open to review or edit.`
-                    : `Set the status of each of the ${delivery.items.length} delivered item${delivery.items.length !== 1 ? "s" : ""}.`}
-                </span>
-              </span>
-              <span className={styles.crossVerifyProgress}>
-                {itemsDone}/{delivery.items.length} done
-              </span>
-            </button>
-          </Card>
-        </div>
+              <strong>{itemsDone}/{delivery.items.length}</strong>
+              verified
+            </span>
+          </div>
 
-        {/* ── Item Cross-Verification overlay ─────────────────────────
-            Opened from the banner in the Supplier & Document Verification
-            card. Kept inside the form so its controls still drive the hidden
-            itemChecks input (portaled, but state lives here). */}
-        <Dialog open={itemsOpen} onOpenChange={setItemsOpen}>
-          <DialogContent className="bg-white sm:max-w-6xl dark:bg-white">
-            <DialogHeader>
-              <DialogTitle>Item Cross-Verification</DialogTitle>
-              <DialogDescription>
-                Verify each of the {delivery.items.length} delivered item
-                {delivery.items.length !== 1 ? "s" : ""} against the PO
-                quantities. Enter this round&apos;s received quantity per item —
-                Received and Remaining show what earlier inspections already
-                counted.
-              </DialogDescription>
-            </DialogHeader>
-            <div className={styles.itemTableWrap}>
+          <div className={styles.itemTableWrap}>
               <table className={styles.itemTable}>
                 <thead>
                   <tr>
@@ -900,7 +817,10 @@ const deliveryRef = delivery.id.slice(0, 8).toUpperCase();
                 </thead>
                 <tbody>
                   {delivery.items.map((item, idx) => {
-                    const check = itemChecks.find((c) => c.id === item.id)!;
+                    // Drafts saved before an item was added (or restored from
+                    // localStorage) can miss a row — fall back to a blank check
+                    // so the table always has something to render.
+                    const check = checkFor(item);
                     // Receiving history: what already arrived vs what is left.
                     const received = item.stocked_qty ?? 0;
                     const remaining = Math.max(0, item.quantity - received);
@@ -937,32 +857,30 @@ const deliveryRef = delivery.id.slice(0, 8).toUpperCase();
                           />
                         </td>
                         <td>
-                          <div
-                            className={styles.statusGroup}
-                            role="radiogroup"
-                            aria-label={`Status for ${item.item_name}`}
+                          <Select
+                            value={check.status || undefined}
+                            onValueChange={(value) =>
+                              updateItem(
+                                item.id,
+                                "status",
+                                value as ItemCheckStatus
+                              )
+                            }
                           >
-                            {ITEM_STATUS_OPTIONS.map((opt) => (
-                              <label
-                                key={opt.value}
-                                className={styles.statusChip}
-                                data-tone={opt.tone}
-                                data-checked={check.status === opt.value}
-                              >
-                                <input
-                                  type="radio"
-                                  name={`status-${item.id}`}
-                                  value={opt.value}
-                                  checked={check.status === opt.value}
-                                  onChange={() =>
-                                    updateItem(item.id, "status", opt.value)
-                                  }
-                                  className={styles.statusRadio}
-                                />
-                                <span>{opt.label}</span>
-                              </label>
-                            ))}
-                          </div>
+                            <SelectTrigger
+                              className={styles.statusSelect}
+                              aria-label={`Status for ${item.item_name}`}
+                            >
+                              <SelectValue placeholder="Select status" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {ITEM_STATUS_OPTIONS.map((opt) => (
+                                <SelectItem key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
                         </td>
                         <td>
                           <Input
@@ -1009,28 +927,17 @@ const deliveryRef = delivery.id.slice(0, 8).toUpperCase();
               })}
             </div>
 
-            <div className={styles.dialogFooter}>
-              <p className={styles.dialogHint}>
-                {allItemsOk
-                  ? "All items are OK — Passed becomes available once the remaining quantities are fully received."
-                  : hasMissingOrDamaged
-                  ? "A missing or damaged item allows Return to Supplier only."
-                  : "Mark each item to see which verdicts become available."}
-              </p>
-              <Button
-                type="button"
-                className="h-6 rounded-[4px] border border-yellow-600 bg-yellow-500 px-2.5 text-[0.6875rem] font-semibold text-navy-900 hover:bg-yellow-600 hover:text-navy-900"
-                onClick={() => setItemsOpen(false)}
-              >
-                Done
-              </Button>
-            </div>
-          </DialogContent>
-        </Dialog>
+            <p className={styles.dialogHint}>
+              {allItemsOk
+                ? "All items are OK — Passed becomes available once the remaining quantities are fully received."
+                : hasMissingOrDamaged
+                ? "A missing or damaged item allows Return to Supplier only."
+                : "Mark each item to see which verdicts become available."}
+            </p>
+        </Card>
 
         {/* ── Section 2: Documentary Photos + Inspector & Verdict ──────
-            One section, two equal-height cards — matching the delivery
-            record / verification row above. */}
+            One section, two equal-height cards. */}
         <div className={styles.reviewGrid}>
 
         {/* ── Section 4: Documentary Photos (optional) ───────────── */}
@@ -1138,7 +1045,11 @@ const deliveryRef = delivery.id.slice(0, 8).toUpperCase();
               <Button
                 type="button"
                 className="h-6 shrink-0 rounded-[4px] border border-yellow-600 bg-yellow-500 px-2.5 text-[0.6875rem] font-semibold text-navy-900 hover:bg-yellow-600 hover:text-navy-900"
-                onClick={() => setItemsOpen(true)}
+                onClick={() =>
+                  document
+                    .getElementById("item-verification")
+                    ?.scrollIntoView({ behavior: "smooth", block: "start" })
+                }
               >
                 Verify items
               </Button>
@@ -1289,18 +1200,45 @@ const deliveryRef = delivery.id.slice(0, 8).toUpperCase();
             <Button
               type="submit"
               className="h-6 gap-1 rounded-[4px] border border-yellow-600 bg-yellow-500 px-2.5 text-[0.6875rem] font-semibold text-navy-900 hover:bg-yellow-600 hover:text-navy-900"
-              disabled={verdict === ""}
+              disabled={verdict === "" || saving}
               title={
                 verdict === ""
                   ? "Select an inspection verdict first."
                   : undefined
               }
             >
-              {isEditable ? 'Update Inspection' : 'Record Inspection'}
+              {saving
+                ? "Saving…"
+                : isEditable
+                  ? 'Update Inspection'
+                  : 'Record Inspection'}
             </Button>
           </div>
         </div>
       </form>
+
+      {airPrompt ? (
+        <IarDialog
+          deliveryId={delivery.id}
+          deliveryRef={deliveryRef}
+          hasSavedInspection
+          open
+          defaults={{
+            entity: "PROVINCE OF DAVAO ORIENTAL",
+            ...(inspectionDate
+              ? {
+                  iarDate: new Date(`${inspectionDate}T00:00:00`),
+                  invoiceDate: new Date(`${inspectionDate}T00:00:00`),
+                }
+              : {}),
+          }}
+          onOpenChange={(next) => {
+            if (next) return;
+            setAirPrompt(false);
+            router.push(listHref);
+          }}
+        />
+      ) : null}
     </section>
   );
 }

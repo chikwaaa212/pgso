@@ -8,9 +8,10 @@ import { getPersonnelScope } from '@/lib/personnel-scope'
 import prisma from '@/lib/prisma'
 import { getRequestLines, parseQtyLine } from '@/app/personnel/requests/actions'
 import {
-  resolveDocType,
-  type AccountabilityDocType,
+  resolveIssuanceDocType,
+  type IssuanceDocType,
 } from '@/lib/issuance-rules'
+import { parseTransferDestination } from '@/lib/transfer-target'
 import { assetOptionDisabledReason } from '@/lib/asset-option'
 import { classifyCondition } from '@/lib/reporting'
 import { claimUnits } from '@/lib/asset-units'
@@ -513,6 +514,9 @@ export interface IssuanceAssetOption {
   unit_cost: number | null
   total_cost: number | null
   account_code: string | null
+  /** Holder of an individually tracked asset (null for stock / unassigned).
+   *  Transfers are allowed to move an item its requester already holds. */
+  assigned_to: string | null
   /** Null when the item can be newly assigned; otherwise the display
    *  reason ("Already assigned" / "Out of stock" / status) — the UI
    *  renders these options disabled instead of hiding them. */
@@ -525,7 +529,17 @@ export async function getIssuanceFormOptions(): Promise<{
   items: IssuanceAssetOption[]
 }> {
   const { withCache, cacheKey } = await import('@/lib/personnel-cache')
-  return withCache(cacheKey('personnel:issuance-form-options'), 60, async () => {
+  // The stock picker must mirror the stock ledger the caller is looking at:
+  // - personnel see only passed-inspection stock lots (same as /personnel/stocks)
+  // - super admins see the full inventory ledger (same as /super-admin/stocks)
+  let passedStockOnly = true
+  try {
+    const scope = await getPersonnelScope()
+    passedStockOnly = !scope.isSuperAdmin
+  } catch {
+    /* fail closed to the personnel stock view */
+  }
+  return withCache(cacheKey('personnel:issuance-form-options', { passedStockOnly }), 60, async () => {
   try {
     // Profiles via raw SQL: position/office (migration 14) may postdate the
     // generated client — same pattern as issuance_records / request_items.
@@ -535,7 +549,7 @@ export async function getIssuanceFormOptions(): Promise<{
       SELECT id::text AS id, full_name, position, office FROM profiles
       WHERE status = 'active' AND role = 'employee' ORDER BY full_name ASC`
       .catch(() => [] as { id: string; full_name: string | null; position: string | null; office: string | null }[])
-    const [assets, stocks] = await Promise.all([
+    const [assets, stocks, assetLots] = await Promise.all([
       prisma.asset.findMany({
         orderBy: { created_at: 'desc' },
         select: {
@@ -553,18 +567,72 @@ export async function getIssuanceFormOptions(): Promise<{
           condition: true,
         },
       }),
-      prisma.inventoryItem.findMany({
-        orderBy: { item_name: 'asc' },
-        select: {
-          id: true,
-          item_name: true,
-          account_code: true,
-          quantity: true,
-          unit: true,
-          unit_cost: true,
-          total_cost: true,
-        },
-      }),
+      passedStockOnly
+        ? prisma.$queryRaw<
+            Array<{
+              id: string
+              item_name: string
+              account_code: string | null
+              quantity: number
+              unit: string | null
+              unit_cost: unknown
+              total_cost: unknown
+            }>
+          >`
+            SELECT i.id::text AS id, i.item_name, i.account_code, i.quantity,
+                   i.unit, i.unit_cost, i.total_cost
+            FROM inventory i
+            WHERE i.delivery_kind = 'stock'
+              AND EXISTS (
+                SELECT 1
+                FROM delivery_items di
+                JOIN inspections ins ON ins.delivery_id = di.delivery_id
+                WHERE ins.result = 'passed'
+                  AND lower(di.item_name) = lower(i.item_name)
+                  AND di.unit IS NOT DISTINCT FROM i.unit
+              )
+            ORDER BY i.item_name ASC`
+        : prisma.inventoryItem.findMany({
+            orderBy: { item_name: 'asc' },
+            select: {
+              id: true,
+              item_name: true,
+              account_code: true,
+              quantity: true,
+              unit: true,
+              unit_cost: true,
+              total_cost: true,
+            },
+          }),
+      // Asset-kind lots a passed inspection stocked into inventory are part of
+      // the Assets registry (/personnel/assets and /super-admin/assets merge
+      // them with the `assets` table), so the asset picker must offer them too.
+      prisma.$queryRaw<
+        Array<{
+          id: string
+          item_name: string
+          account_code: string | null
+          quantity: number
+          unit: string | null
+          unit_cost: unknown
+          total_cost: unknown
+          asset_condition: string | null
+        }>
+      >`
+        SELECT i.id::text AS id, i.item_name, i.account_code, i.quantity,
+               i.unit, i.unit_cost, i.total_cost,
+               (SELECT a2.condition FROM assets a2 WHERE a2.id = i.id LIMIT 1) AS asset_condition
+        FROM inventory i
+        WHERE i.delivery_kind = 'asset'
+          AND EXISTS (
+            SELECT 1
+            FROM delivery_items di
+            JOIN inspections ins ON ins.delivery_id = di.delivery_id
+            WHERE ins.result = 'passed'
+              AND lower(di.item_name) = lower(i.item_name)
+              AND di.unit IS NOT DISTINCT FROM i.unit
+          )
+        ORDER BY i.item_name ASC`,
     ])
     // Inspected lots keep their condition on the linked asset record (same id).
     const stockIds = stocks.map((s) => s.id)
@@ -580,6 +648,10 @@ export async function getIssuanceFormOptions(): Promise<{
     // An inspected lot can share its id with a registry asset row. Emit one
     // option per id or the select gets duplicate keys/values.
     const assetIdSet = new Set(assets.map((a) => a.id))
+    // Super admins also see asset-kind lots on the full stock ledger, so the
+    // same id can appear once as an Asset and once as a Stock. The client
+    // keeps options unique per (kind, id) and resolves the picker by kind.
+    const linkedAssetLots = assetLots.filter((l) => !assetIdSet.has(l.id))
     return {
       employees: profRows.map((p) => ({
         id: p.id,
@@ -597,7 +669,25 @@ export async function getIssuanceFormOptions(): Promise<{
           unit_cost: num(a.unit_cost),
           total_cost: num(a.total_cost),
           account_code: a.account_code,
+          assigned_to: a.assigned_to,
           disabledReason: assetDisabledReason(a),
+        })),
+        ...linkedAssetLots.map((l) => ({
+          id: l.id,
+          kind: 'asset' as const,
+          label: labelFor({ account_code: l.account_code, item_name: l.item_name }),
+          quantity: Number(l.quantity),
+          unit: l.unit,
+          unit_cost: num(l.unit_cost),
+          total_cost: num(l.total_cost),
+          account_code: l.account_code,
+          assigned_to: null,
+          disabledReason: assetDisabledReason({
+            quantity: Number(l.quantity),
+            status: 'available',
+            assigned_to: null,
+            condition: l.asset_condition,
+          }),
         })),
         ...stocks.filter((s) => !assetIdSet.has(s.id)).map((s) => ({
           id: s.id,
@@ -608,6 +698,7 @@ export async function getIssuanceFormOptions(): Promise<{
           unit_cost: num(s.unit_cost),
           total_cost: num(s.total_cost),
           account_code: s.account_code,
+          assigned_to: null,
           disabledReason: stockDisabledReason(s.quantity, stockConditionById.get(s.id) ?? null),
         })),
       ],
@@ -624,6 +715,8 @@ export async function getIssuanceFormOptions(): Promise<{
 export interface EvaluateLineInput {
   assetId?: string
   inventoryId?: string
+  /** Declared pool from the request/evaluation — stock lines become a RIS. */
+  kind?: 'asset' | 'stock'
   quantity?: number
   /**
    * Personnel-entered unit cost, used ONLY when the item has no cost on
@@ -647,8 +740,20 @@ export interface EvaluateIssuanceInput {
   lines?: EvaluateLineInput[]
   /** Step 2 — issuance check. False → stays in stock, no doc, no assignment. */
   isForIssuance: boolean
+  /**
+   * Explicit accountability document chosen by the operator. When omitted the
+   * ₱50k total-value rule decides (legacy behaviour). Operators may pin PAR
+   * or ICS regardless of the computed total.
+   */
+  docType?: IssuanceDocType
   entity: string
+  /** A7 of the PAR sheet — the LGU line. Defaults to the province. */
+  lgu?: string
   fundCluster?: string
+  /** RIS header fields (stock issuances). */
+  division?: string
+  fppCode?: string
+  office?: string
   docNo?: string
   docDate?: string // ISO yyyy-mm-dd
   description?: string
@@ -656,6 +761,21 @@ export interface EvaluateIssuanceInput {
   inventoryItemNo?: string
   estUsefulLife?: string
   dateAcquired?: string
+  /** PAR supplier block — these values print on the official sheet. */
+  supplier?: string
+  invoiceNo?: string
+  invoiceDate?: string
+  poNo?: string
+  poDate?: string
+  prNo?: string
+  prDate?: string
+  dvNo?: string
+  cafoaNo?: string
+  trackingNo?: string
+  accountCode?: string
+  /** "FOR THE USE OF …" note on the PAR. */
+  purpose?: string
+  governor?: string
   /** Custodian side (PAR "Issued by" / ICS "Received from"). */
   fromName?: string
   fromPosition?: string
@@ -669,11 +789,11 @@ export interface EvaluateIssuanceInput {
 export interface IssuanceState {
   success?: boolean
   error?: string
-  docType?: AccountabilityDocType
+  docType?: IssuanceDocType
   recordId?: string
   /** Multi-line approvals: every created record + doc (in line order). */
   recordIds?: string[]
-  docTypes?: AccountabilityDocType[]
+  docTypes?: IssuanceDocType[]
   docNos?: string[]
   /** True when the item was kept in stock (not for issuance). */
   notIssued?: boolean
@@ -830,12 +950,25 @@ async function evaluateAndAssign(
     return { error: 'Failed to read the selected item. Please try again.' }
   }
 
-  // Step 3 — value decision is server-side so the ₱50k rule cannot be skipped.
-  const docType = resolveDocType(total)
+  // Step 3 — document type. Stock-only issuances always use a RIS; asset
+  // issuances keep the ₱50k PAR/ICS rule, and an operator may pin PAR or ICS.
+  const suggestedDocType = resolveIssuanceDocType(
+    [assetId ? 'asset' : inventoryId ? 'stock' : null],
+    total
+  )
+  const requestedDocType =
+    input.docType === 'PAR' || input.docType === 'ICS' ? input.docType : null
+  const docType =
+    suggestedDocType === 'RIS' ? 'RIS' : (requestedDocType ?? suggestedDocType)
 
   if (!entity) return { error: 'Entity name is required.' }
-  if (!docNo)
-    return { error: docType === 'PAR' ? 'PAR No. is required.' : 'ICS No. is required.' }
+  if (docType === 'RIS') {
+    if (!clean(input.division))
+      return { error: 'Division is required on a RIS.' }
+    if (!clean(input.fppCode))
+      return { error: 'FPP Code is required on a RIS.' }
+  }
+  if (!docNo) return { error: `${docType} No. is required.` }
   if (!docDate || Number.isNaN(Date.parse(docDate)))
     return { error: 'A valid document date is required.' }
 
@@ -846,13 +979,32 @@ async function evaluateAndAssign(
 
   const issuanceData = {
     entity,
+    lgu: clean(input.lgu) || 'PROVINCE OF DAVAO ORIENTAL',
     fundCluster: clean(input.fundCluster),
+    // RIS header (stock issuances) — kept for every doc so switching types
+    // never loses the typed values.
+    division: clean(input.division),
+    fppCode: clean(input.fppCode),
+    office: clean(input.office),
     description,
     unit,
     propertyNo,
     inventoryItemNo,
     estUsefulLife: clean(input.estUsefulLife),
     dateAcquired,
+    supplier: clean(input.supplier),
+    invoiceNo: clean(input.invoiceNo),
+    invoiceDate: clean(input.invoiceDate),
+    poNo: clean(input.poNo),
+    poDate: clean(input.poDate),
+    prNo: clean(input.prNo),
+    prDate: clean(input.prDate),
+    dvNo: clean(input.dvNo),
+    cafoaNo: clean(input.cafoaNo),
+    trackingNo: clean(input.trackingNo),
+    accountCode: clean(input.accountCode),
+    purpose: clean(input.purpose),
+    governor: clean(input.governor),
     fromName,
     fromPosition: clean(input.fromPosition),
     fromDate: clean(input.fromDate) || docDate,
@@ -964,7 +1116,6 @@ async function evaluateAndAssign(
     // whole cache). Human-frequency writes; correctness first.
     await bustCachePrefixes(['employee:'])
     revalidatePath('/personnel/documents')
-    revalidatePath('/personnel/issuances')
     revalidatePath(`/personnel/issuances/${recordId}`)
     revalidatePath('/personnel/assets')
     revalidatePath('/personnel/requests')
@@ -997,12 +1148,20 @@ async function evaluateAndAssign(
 
 // ─── Personnel-initiated direct assignment (no request) ──────────────────────
 
-/** Direct path: skips request/approval, goes straight into shared evaluation. */
+/**
+ * Direct path: skips request/approval, goes straight into shared evaluation.
+ * A single item uses the legacy per-record path; two or more lines use the
+ * consolidated core so they share ONE PAR/ICS with a row per item — the same
+ * behaviour as an approved multi-line request (and the inspection AIR sheet).
+ */
 export async function createDirectIssuance(
   input: EvaluateIssuanceInput
 ): Promise<IssuanceState> {
   const createdBy = await requireUserId()
   if (!createdBy) return { error: 'You must be signed in to issue items.' }
+  if (input.isForIssuance && input.lines && input.lines.length > 1) {
+    return evaluateConsolidated(input, createdBy)
+  }
   return evaluateAndAssign(input, null, createdBy)
 }
 
@@ -1074,68 +1233,48 @@ interface ResolvedApprovalLine {
   total: number
 }
 
-/**
- * Approves a pending new_assignment request THROUGH the shared evaluation.
- * ALWAYS creates exactly ONE PAR/ICS document per approval: line totals are
- * summed to a grand total and a single docType (grand total > ₱50,000 → PAR,
- * else ICS) is issued under the single entered doc number. All lines are
- * still assigned (assets → assigned_to/end_user, stock → decrement) inside
- * the same transaction, and every line is listed on the one document.
- * Denials still go through setRequestStatus(..., 'rejected') and end there.
- * When isForIssuance is false the request is approved with a "remains in
- * stock" note and nothing is assigned; otherwise the single PAR/ICS record
- * is created and the items are assigned in the same step.
- */
-export async function approveRequestWithIssuance(
-  requestId: string,
-  input: EvaluateIssuanceInput,
-  remarks: string
-): Promise<IssuanceState> {
-  const note = remarks?.trim() ?? ''
-  if (!note) return { error: 'Enter remarks for this action.' }
-  if (!requestId) return { error: 'Request ID is required.' }
-
-  const createdBy = await requireUserId()
-  if (!createdBy) return { error: 'You must be signed in to approve requests.' }
-
-  let request: {
+/** Context for the shared consolidated core: the approval path supplies the
+ *  request it resolves, the direct path supplies nothing. */
+interface ConsolidatedContext {
+  requestId?: string | null
+  request?: {
     id: string
-    employee_id: string
-    recipient_id: string | null
-    request_type: string
-    asset_id: string | null
     description: string
-    status: string | null
-  } | null = null
-  try {
-    request = await prisma.request.findUnique({ where: { id: requestId } })
-  } catch (e) {
-    console.error('[approveRequestWithIssuance:fetch]', e)
-    return { error: 'Failed to read the request. Please try again.' }
-  }
-  if (!request) return { error: 'Request not found.' }
-  if ((request.status ?? 'pending') !== 'pending')
-    return { error: `Only pending requests can be approved (now ${request.status}).` }
-  if (request.request_type !== 'new_assignment')
-    return { error: 'Only new-assignment requests use issuance evaluation.' }
+    asset_id?: string | null
+    /** `transfer` routes the assignment through the transfer semantics. */
+    request_type?: string
+    employee_id?: string
+  } | null
+  note?: string
+}
 
-  // Only the personnel this request was sent to (or a super admin) may
-  // approve it — legacy recipient-less rows stay actionable by any personnel.
-  try {
-    const scope = await getPersonnelScope()
-    if (scope.isEmpty || !scope.userId)
-      return { error: 'You must be signed in to approve requests.' }
-    if (
-      !scope.isSuperAdmin &&
-      request.recipient_id &&
-      request.recipient_id !== scope.userId
-    )
-      return { error: 'Only the personnel this request was sent to can approve it.' }
-  } catch {
-    return { error: 'Failed to verify your account. Please try again.' }
-  }
+/**
+ * Shared consolidated issuance core. Resolves every requested line against
+ * live asset/stock data, creates exactly ONE PAR/ICS listing all lines (the
+ * grand total decides the doc type unless the operator pins one), and assigns
+ * every line inside the same transaction. Used by the request-approval path
+ * and the personnel direct-issue path, so a direct issuance can cover several
+ * items exactly like an approved request. The PAR/ICS template appends a row
+ * per line automatically, just like the inspection AIR sheet.
+ */
+async function evaluateConsolidated(
+  input: EvaluateIssuanceInput,
+  createdBy: string,
+  ctx: ConsolidatedContext = {}
+): Promise<IssuanceState> {
+  const requestId = ctx.requestId ?? null
+  const request = ctx.request ?? null
+  const note = ctx.note ?? ''
+  // Transfers move an item the requester already holds to another person;
+  // they still produce a PAR/ICS, but must not be treated as a fresh
+  // assignment (nothing is decremented and the holder changes hands).
+  const isTransfer = request?.request_type === 'transfer'
+  const transferDestination = isTransfer
+    ? parseTransferDestination(request?.description ?? '')
+    : null
+  const employeeId = clean(input.employeeId)
+  if (!employeeId) return { error: 'Select the employee receiving the item.' }
 
-  const employeeId = clean(input.employeeId) || request.employee_id
   let employeeName: string | null = null
   try {
     const employee = await prisma.profile.findUnique({
@@ -1147,7 +1286,7 @@ export async function approveRequestWithIssuance(
       return { error: 'Only active employees can receive items.' }
     employeeName = employee.full_name ?? null
   } catch (e) {
-    console.error('[approveRequestWithIssuance:employee]', e)
+    console.error('[evaluateConsolidated:employee]', e)
     return { error: 'Failed to verify the employee. Please try again.' }
   }
 
@@ -1155,22 +1294,26 @@ export async function approveRequestWithIssuance(
   const docNoBase = clean(input.docNo)
   const docDate = clean(input.docDate)
 
-  // Not for issuance → approve with a "remains in stock" note, assign nothing.
+  // Not for issuance → stays in stock, no document, no assignment.
   if (!input.isForIssuance) {
-    try {
-      await prisma.request.update({
-        where: { id: request.id },
-        data: {
-          status: 'approved',
-          date_resolved: new Date(),
-          description: `${request.description}\nNote (approved): ${note}\nIssuance: Not for issuance — remains in stock. No document, no assignment.`,
-        },
-      })
-    } catch (e) {
-      console.error('[approveRequestWithIssuance:notIssued]', e)
-      return { error: 'Failed to update the request. Please try again.' }
+    if (request) {
+      try {
+        await prisma.request.update({
+          where: { id: request.id },
+          data: {
+            // Approving closes the request out immediately — no second
+            // "Complete" click. Items that stay in stock are still closed.
+            status: 'completed',
+            date_resolved: new Date(),
+            description: `${request.description}\nNote (completed): ${note}\nIssuance: Not for issuance — remains in stock. No document, no assignment.`,
+          },
+        })
+      } catch (e) {
+        console.error('[evaluateConsolidated:notIssued]', e)
+        return { error: 'Failed to update the request. Please try again.' }
+      }
+      revalidatePath('/personnel/requests')
     }
-    revalidatePath('/personnel/requests')
     return { success: true, notIssued: true }
   }
 
@@ -1179,6 +1322,7 @@ export async function approveRequestWithIssuance(
   interface CandidateLine {
     assetId?: string
     inventoryId?: string
+    kind?: 'asset' | 'stock'
     quantity?: number
     unitCostOverride?: number | null
     label?: string
@@ -1195,11 +1339,12 @@ export async function approveRequestWithIssuance(
         quantity: input.quantity,
       },
     ]
-  } else {
+  } else if (request) {
     const stored = await getRequestLines(request.id)
     if (stored.length > 0) {
       candidates = stored.map((l) => ({
         assetId: l.asset_id ?? undefined,
+        kind: l.kind ?? undefined,
         quantity: l.quantity,
         label: l.description,
         lineDescription: l.description,
@@ -1214,6 +1359,8 @@ export async function approveRequestWithIssuance(
     } else {
       return { error: 'This request has no items — select the asset or stock item to issue.' }
     }
+  } else {
+    return { error: 'Select at least one asset or stock item to issue.' }
   }
 
   // ── Batch snapshots (authoritative costs — the ₱50k rule cannot be skipped).
@@ -1293,23 +1440,47 @@ export async function approveRequestWithIssuance(
         ? overrideRaw
         : null
 
-    const asset = c.assetId ? (assetMap.get(c.assetId) ?? null) : null
-    // A bare asset_id may point at either table — assets win, like createRequest.
-    const stock = c.inventoryId
-      ? (stockMap.get(c.inventoryId) ?? null)
-      : c.assetId
-        ? (stockMap.get(c.assetId) ?? null)
-        : null
+    const asset =
+      c.kind === 'stock'
+        ? null
+        : c.assetId
+          ? (assetMap.get(c.assetId) ?? null)
+          : null
+    // A bare asset_id may point at either table — assets win, like createRequest
+    // — unless the line explicitly declares itself stock.
+    const stockId = c.kind === 'asset' ? c.inventoryId : (c.inventoryId ?? c.assetId)
+    const stock = stockId ? (stockMap.get(stockId) ?? null) : null
 
+    if (c.kind === 'stock' && !stock)
+      return { error: `${tag}: selected stock item no longer exists.` }
+    if (c.kind === 'asset' && !asset)
+      return { error: `${tag}: selected asset no longer exists.` }
+    if (!c.kind && !asset && !stock)
+      return { error: `${tag}: selected item no longer exists.` }
     if (c.inventoryId && !stock)
       return { error: `${tag}: selected stock item no longer exists.` }
-    if (!c.inventoryId && !asset && !stock)
-      return { error: `${tag}: selected item no longer exists.` }
 
-    if (asset && !c.inventoryId) {
+    if (asset && c.kind !== 'stock') {
       const assetName = asset.article ?? asset.description ?? 'Asset'
-      if (assetDisabledReason(asset))
+      if (isTransfer) {
+        // Transfers only move items the requester actually holds. The asset
+        // is intentionally not "available", so the usual issuance refusal
+        // does not apply — but a foreign holder or a broken item still does.
+        if (
+          asset.assigned_to &&
+          request?.employee_id &&
+          asset.assigned_to !== request.employee_id
+        )
+          return {
+            error: `${tag} (${assetName}): only items currently held by the requester can be transferred.`,
+          }
+        if (classifyCondition(asset.condition) === 'unserviceable')
+          return {
+            error: `${tag} (${assetName}): unserviceable items cannot be transferred until repaired.`,
+          }
+      } else if (assetDisabledReason(asset)) {
         return { error: `${tag}: ${assetRefusal(assetName, asset)}` }
+      }
       const onRecordUnit = num(asset.unit_cost)
       const onRecordTotal = num(asset.total_cost)
       const effUnit = onRecordUnit ?? override
@@ -1377,16 +1548,27 @@ export async function approveRequestWithIssuance(
   }
   if (resolved.length === 0) return { error: 'No items to issue.' }
 
-  // ── SINGLE document per approval: grand total decides PAR vs ICS. ──
+  // ── SINGLE document per approval. Stock-only approvals always use a RIS;
+  //    otherwise the operator may pin PAR/ICS and the grand total decides. ──
   const grandTotal = resolved.reduce((s, l) => s + l.total, 0)
-  const docType = resolveDocType(grandTotal)
+  const suggestedDocType = resolveIssuanceDocType(
+    resolved.map((l) => (l.assetId ? 'asset' : l.inventoryId ? 'stock' : null)),
+    grandTotal
+  )
+  const requestedDocType =
+    input.docType === 'PAR' || input.docType === 'ICS' ? input.docType : null
+  const docType =
+    suggestedDocType === 'RIS' ? 'RIS' : (requestedDocType ?? suggestedDocType)
   const docNo = docNoBase
 
   if (!entity) return { error: 'Entity name is required.' }
-  if (!docNo)
-    return {
-      error: docType === 'PAR' ? 'PAR No. is required.' : 'ICS No. is required.',
-    }
+  if (docType === 'RIS') {
+    if (!clean(input.division))
+      return { error: 'Division is required on a RIS.' }
+    if (!clean(input.fppCode))
+      return { error: 'FPP Code is required on a RIS.' }
+  }
+  if (!docNo) return { error: `${docType} No. is required.` }
   if (!docDate || Number.isNaN(Date.parse(docDate)))
     return { error: 'A valid document date is required.' }
 
@@ -1397,7 +1579,25 @@ export async function approveRequestWithIssuance(
 
   const header = {
     entity,
+    lgu: clean(input.lgu) || 'PROVINCE OF DAVAO ORIENTAL',
     fundCluster: clean(input.fundCluster),
+    // RIS header (stock issuances).
+    division: clean(input.division),
+    fppCode: clean(input.fppCode),
+    office: clean(input.office),
+    supplier: clean(input.supplier),
+    invoiceNo: clean(input.invoiceNo),
+    invoiceDate: clean(input.invoiceDate),
+    poNo: clean(input.poNo),
+    poDate: clean(input.poDate),
+    prNo: clean(input.prNo),
+    prDate: clean(input.prDate),
+    dvNo: clean(input.dvNo),
+    cafoaNo: clean(input.cafoaNo),
+    trackingNo: clean(input.trackingNo),
+    accountCode: clean(input.accountCode),
+    purpose: clean(input.purpose),
+    governor: clean(input.governor),
     fromName,
     fromPosition: clean(input.fromPosition),
     fromDate: clean(input.fromDate) || docDate,
@@ -1464,7 +1664,7 @@ export async function approveRequestWithIssuance(
           ${singleAssetId}::uuid,
           ${singleInventoryId}::uuid,
           ${employeeId}::uuid,
-          ${request.id}::uuid,
+          ${requestId}::uuid,
           ${isMulti ? totalQty : singleInventoryId ? resolved[0].quantity : 1},
           ${singleUnitCost}, ${grandTotal},
           ${JSON.stringify(issuanceData)}::jsonb,
@@ -1479,6 +1679,29 @@ export async function approveRequestWithIssuance(
             select: { quantity: true, status: true, assigned_to: true, condition: true },
           })
           if (!cur) throwRefusal('Selected asset no longer exists.')
+          if (isTransfer) {
+            // Transfer: move custody without touching quantities or piece
+            // tags. The same physical unit simply changes holder + location.
+            if (
+              cur.assigned_to &&
+              request?.employee_id &&
+              cur.assigned_to !== request.employee_id
+            )
+              throwRefusal(
+                `${line.label || 'Selected asset'} is no longer held by the requester.`
+              )
+            await tx.asset.update({
+              where: { id: line.assetId },
+              data: {
+                ...(employeeId ? { assigned_to: employeeId } : {}),
+                ...(toName ? { end_user: toName } : {}),
+                ...(transferDestination?.location
+                  ? { location: transferDestination.location }
+                  : {}),
+              },
+            })
+            continue
+          }
           if (assetDisabledReason(cur))
             throwRefusal(assetRefusal(line.label || 'Selected asset', cur))
           const q = cur?.quantity
@@ -1539,14 +1762,18 @@ export async function approveRequestWithIssuance(
           })
         }
       }
-      await tx.request.update({
-        where: { id: request.id },
-        data: {
-          status: 'approved',
-          date_resolved: new Date(),
-          description: `${request.description}\nNote (approved): ${note}\nIssuance: ${suffix}`,
-        },
-      })
+      if (request) {
+        await tx.request.update({
+          where: { id: request.id },
+          data: {
+            // Preparation + assignment finishes the request in one step, so
+            // the queue never asks for a separate "Complete" click.
+            status: 'completed',
+            date_resolved: new Date(),
+            description: `${request.description}\nNote (completed): ${note}\nIssuance: ${suffix}`,
+          },
+        })
+      }
       return id
     }, { maxWait: 15_000, timeout: 30_000 })
 
@@ -1561,7 +1788,6 @@ export async function approveRequestWithIssuance(
     // whole cache). Human-frequency writes; correctness first.
     await bustCachePrefixes(['employee:'])
     revalidatePath('/personnel/documents')
-    revalidatePath('/personnel/issuances')
     revalidatePath(`/personnel/issuances/${newId}`)
     revalidatePath('/personnel/assets')
     revalidatePath('/personnel/requests')
@@ -1574,7 +1800,7 @@ export async function approveRequestWithIssuance(
       docNos: [docNo],
     }
   } catch (e) {
-    console.error('[approveRequestWithIssuance:tx]', e)
+    console.error('[evaluateConsolidated:tx]', e)
     const refusal = refusalMessage(e)
     if (refusal) return { error: refusal }
     const msg =
@@ -1583,6 +1809,124 @@ export async function approveRequestWithIssuance(
         : 'Failed to save the issuance. Please try again.'
     return { error: msg }
   }
+}
+
+/**
+ * Approves a pending new_assignment request THROUGH the shared evaluation.
+ * ALWAYS creates exactly ONE PAR/ICS document per approval: line totals are
+ * summed to a grand total and a single docType (grand total > ₱50,000 → PAR,
+ * else ICS) is issued under the single entered doc number. All lines are
+ * still assigned (assets → assigned_to/end_user, stock → decrement) inside
+ * the same transaction, and every line is listed on the one document.
+ * Denials still go through setRequestStatus(..., 'rejected') and end there.
+ * When isForIssuance is false the request is approved with a "remains in
+ * stock" note and nothing is assigned.
+ */
+export async function approveRequestWithIssuance(
+  requestId: string,
+  input: EvaluateIssuanceInput,
+  remarks: string
+): Promise<IssuanceState> {
+  const note = remarks?.trim() ?? ''
+  if (!note) return { error: 'Enter remarks for this action.' }
+  if (!requestId) return { error: 'Request ID is required.' }
+
+  const createdBy = await requireUserId()
+  if (!createdBy) return { error: 'You must be signed in to approve requests.' }
+
+  let request: {
+    id: string
+    employee_id: string
+    recipient_id: string | null
+    request_type: string
+    asset_id: string | null
+    description: string
+    status: string | null
+  } | null = null
+  try {
+    request = await prisma.request.findUnique({ where: { id: requestId } })
+  } catch (e) {
+    console.error('[approveRequestWithIssuance:fetch]', e)
+    return { error: 'Failed to read the request. Please try again.' }
+  }
+  if (!request) return { error: 'Request not found.' }
+  if ((request.status ?? 'pending') !== 'pending')
+    return { error: `Only pending requests can be approved (now ${request.status}).` }
+  if (
+    request.request_type !== 'new_assignment' &&
+    request.request_type !== 'transfer'
+  )
+    return {
+      error: 'Only new-assignment and transfer requests use issuance evaluation.',
+    }
+
+  // Only the personnel this request was sent to (or a super admin) may
+  // approve it — legacy recipient-less rows stay actionable by any personnel.
+  try {
+    const scope = await getPersonnelScope()
+    if (scope.isEmpty || !scope.userId)
+      return { error: 'You must be signed in to approve requests.' }
+    if (
+      !scope.isSuperAdmin &&
+      request.recipient_id &&
+      request.recipient_id !== scope.userId
+    )
+      return { error: 'Only the personnel this request was sent to can approve it.' }
+  } catch {
+    return { error: 'Failed to verify your account. Please try again.' }
+  }
+
+  // The request's items and quantities are fixed at filing time. Keep only
+  // the operator-supplied cost overrides/descriptions; never let the payload
+  // swap an item or edit a quantity during approval.
+  let lines = input.lines
+  if (lines && lines.length > 0) {
+    try {
+      const stored = await getRequestLines(request.id)
+      if (stored.length > 0) {
+        if (lines.length !== stored.length)
+          return {
+            error:
+              'The request items changed while this dialog was open — reopen the request and try again.',
+          }
+        lines = lines.map((l, i) => ({
+          ...l,
+          assetId: stored[i].asset_id ?? undefined,
+          kind: stored[i].kind ?? l.kind,
+          quantity: stored[i].quantity,
+        }))
+      }
+    } catch {
+      return { error: 'Failed to read the request items. Please try again.' }
+    }
+  }
+
+  // A new-assignment request is received by its requester. Never let the
+  // dialog (or a crafted payload) hand it to a different employee. A transfer
+  // is different: the item leaves the requester, so the evaluated receiver is
+  // the destination employee chosen in the dialog (falling back to the
+  // requester for legacy rows when the target has no account).
+  const transferDestination =
+    request.request_type === 'transfer'
+      ? parseTransferDestination(request.description)
+      : null
+  const receivingEmployeeId =
+    request.request_type === 'transfer'
+      ? clean(input.employeeId) || request.employee_id
+      : request.employee_id
+
+  return evaluateConsolidated(
+    {
+      ...input,
+      employeeId: receivingEmployeeId,
+      ...(transferDestination
+        ? { toName: transferDestination.name || input.toName }
+        : {}),
+      lines,
+    },
+    createdBy,
+    { requestId: request.id, request, note }
+  )
 }
 
 // ─── Signed-scan attach (mirrors IAR attach/remove) ─────────────────────────

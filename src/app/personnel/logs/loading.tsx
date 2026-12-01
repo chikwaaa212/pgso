@@ -18,9 +18,9 @@ const HEADERS = [
 
 function Pulse({ className }: { className: string }) {
   return (
-    <div
+    <span
       aria-hidden="true"
-      className={`animate-pulse rounded bg-navy-100 ${className}`}
+      className={`block animate-pulse rounded bg-navy-100 ${className}`}
     />
   );
 }

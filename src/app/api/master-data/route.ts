@@ -59,10 +59,10 @@ export async function GET(req: Request) {
     // per-user rows), cached 300s server-side. Busted by master-data writes
     // (see INVALIDATION_MAP + bustSuperAdminScopes(['master-data'])).
     const cached = await withCache(
-      cacheKey('master-data:active'),
+      cacheKey('master-data:active:v2'),
       SERVER_TTLS.staticLookup,
       async () => {
-        const [units, catalog] = await Promise.all([
+        const [units, catalog, stockTypes] = await Promise.all([
           prisma.unit.findMany({
             where: { status: 'active', deleted_at: null },
             orderBy: { name: 'asc' },
@@ -73,15 +73,45 @@ export async function GET(req: Request) {
             orderBy: { account_code: 'asc' },
             select: { account_code: true, account_title: true, asset_type: true, account_name: true },
           }),
+          prisma.stockType.findMany({
+            where: { status: 'active', deleted_at: null },
+            orderBy: { name: 'asc' },
+            select: { name: true },
+          }),
         ])
-        return { units, catalog }
+        // The client consumes this list as plain strings; only send names so a
+        // stale/WRONG-shaped cached payload can never reach the pick-lists.
+        return { units, catalog, stockTitles: stockTypes.map((t) => t.name) }
       }
     )
     const { units, catalog } = cached
+    // Cached payloads written before Stock titles were added do not carry the
+    // list. Fill it in until the shared key is rewritten, otherwise the stock
+    // title pick-list would stay stuck on the current value. Older cached
+    // payloads also stored `{ name }` objects, so normalize both shapes.
+    const rawStockTitles: unknown[] = Array.isArray(cached.stockTitles)
+      ? cached.stockTitles
+      : await prisma.stockType
+          .findMany({
+            where: { status: 'active', deleted_at: null },
+            orderBy: { name: 'asc' },
+            select: { name: true },
+          })
+          .catch(() => [])
+    const stockTitles = rawStockTitles
+      .map((entry) =>
+        typeof entry === 'string'
+          ? entry
+          : entry && typeof entry === 'object' && typeof (entry as { name?: unknown }).name === 'string'
+            ? (entry as { name: string }).name
+            : ''
+      )
+      .map((name) => name.trim())
+      .filter(Boolean)
     tQuery = Date.now() - t1
 
     const t2 = Date.now()
-    const body = JSON.stringify({ units, catalog })
+    const body = JSON.stringify({ units, catalog, stockTitles })
     const etag = etagForText(body)
     // Conditional read: matching ETag → 304 with no body (saves bytes on
     // every dropdown remount). Response stays `private` — authenticated
@@ -102,7 +132,7 @@ export async function GET(req: Request) {
     try {
       if (process.env.PERF_TRACE === '1') {
         console.log(
-          `[perf master-data] total ${Date.now() - tStart}ms = auth ${tAuth}ms + role ${tRole}ms + queries ${tQuery}ms + serialize ${tSerialize}ms units=${units.length} catalog=${catalog.length}`
+          `[perf master-data] total ${Date.now() - tStart}ms = auth ${tAuth}ms + role ${tRole}ms + queries ${tQuery}ms + serialize ${tSerialize}ms units=${units.length} catalog=${catalog.length} stockTitles=${stockTitles.length}`
         )
       }
       res.headers.set('Server-Timing', `auth;dur=${tAuth}, role;dur=${tRole}, queries;dur=${tQuery}, serialize;dur=${tSerialize}, total;dur=${Date.now() - tStart}`)

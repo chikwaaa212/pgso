@@ -920,6 +920,10 @@
   color: var(--color-navy-400);
 }
 
+.typeCell {
+  white-space: nowrap;
+}
+
 .typeBadge {
   display: inline-flex;
   align-items: center;
@@ -1146,6 +1150,18 @@
 .status[data-tone="bad"] {
   color: #991b1b;
   background-color: #fee2e2;
+}
+
+/* Separate view columns (QR record / RIS) — mirrors the Issues page so the
+   document buttons never share the action column. */
+.table th.viewHead,
+.table td.viewCell {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.table th.viewHead {
+  width: 1%;
 }
 
 /* `.table th` is more specific than a bare class — qualify the selector so the

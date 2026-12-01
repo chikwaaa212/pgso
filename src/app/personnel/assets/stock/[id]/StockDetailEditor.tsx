@@ -2,16 +2,20 @@
 
 import { useEffect, useMemo, useState, useTransition } from "react";
 import Link from "next/link";
-import { Loader2 } from "lucide-react";
+import { Info, Loader2, Save, Tag, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/toaster";
+import { AssetUnitsList } from "@/components/personnel/AssetUnitsList";
 import { patchRowInPage } from "@/lib/list-patch";
 import { updateStock, type EditState, type StockRow } from "../../actions";
 import styles from "../../../dashboard/page.module.css";
 import assetStyles from "../../page.module.css";
+import qr from "@/app/personnel/issues/qr-record.module.css";
+import d from "@/app/personnel/assets/[id]/detail.module.css";
 import { cn } from "@/lib/utils";
 
 const EDIT_FIELDS: {
@@ -54,6 +58,37 @@ function fmtEditValue(value: unknown): string {
   if (value === null || value === undefined) return "";
   if (typeof value === "number") return String(value);
   return String(value);
+}
+
+const STOCK_PRESERVE_KEYS = [
+  "item_name",
+  "category",
+  "account_code",
+  "quantity",
+  "unit",
+  "unit_cost",
+  "location",
+  "updated_at",
+] as const;
+
+function isBlank(value: unknown): boolean {
+  return value === null || value === undefined || String(value).trim() === "";
+}
+
+/** Canonical form used to detect "nothing actually changed" on save. */
+function stockValueKey(key: string, value: unknown): string {
+  if (value === null || value === undefined) return "";
+  const raw = typeof value === "string" ? value.trim() : String(value);
+  if (raw === "") return "";
+  if (key.includes("date") || key.includes("updated")) {
+    const date = new Date(raw);
+    return Number.isNaN(date.getTime()) ? raw : date.toISOString().slice(0, 10);
+  }
+  if (key === "quantity" || key === "unit_cost" || key === "total_cost") {
+    const n = Number(raw);
+    return Number.isNaN(n) ? raw : String(n);
+  }
+  return raw.toLowerCase();
 }
 
 function fmtDisplayValue(key: string, value: unknown): string {
@@ -192,6 +227,16 @@ export function StockDetailEditor({
       const s = typeof v === "string" ? v.trim() : "";
       overrides[k] = s === "" ? null : s.slice(0, 500);
     }
+    // No-op save: close quietly instead of firing a request and a toast.
+    const changed = Object.keys(overrides).some(
+      (key) =>
+        stockValueKey(key, displayed[key as keyof StockRow]) !==
+        stockValueKey(key, overrides[key])
+    );
+    if (!changed) {
+      setIsEditing(false);
+      return;
+    }
     setOptimistic(overrides);
     startTransition(async () => {
       const result: EditState = await updateStock({} as EditState, formData);
@@ -230,6 +275,14 @@ export function StockDetailEditor({
     });
   };
 
+  // Only details this stock already carries are shown for editing; every
+  // hidden editable key still submits its stored value.
+  const editFields = EDIT_FIELDS.filter((f) => !isBlank(displayed[f.key]));
+  const visibleEditKeys = new Set(editFields.map((f) => f.key));
+  const preservedStockKeys = STOCK_PRESERVE_KEYS.filter(
+    (key) => !visibleEditKeys.has(key)
+  );
+
   return (
     <section className={styles.section}>
       {crumbBase ? (
@@ -246,89 +299,151 @@ export function StockDetailEditor({
           </p>
         </div>
         <div className={styles.actions}>
-          {!isEditing && (
-            <Link href={backHref ?? "/personnel/assets"}>
-              <Button type="button" variant="outline" size="sm">
-                Back to Assets
-              </Button>
-            </Link>
-          )}
-          {!readOnly &&
-            (isEditing ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => setIsEditing(false)}
-              >
-                Cancel
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                onClick={() => setIsEditing(true)}
-              >
-                Edit
-              </Button>
-            ))}
+          <Link href={backHref ?? "/personnel/assets"}>
+            <Button type="button" variant="outline" size="sm">
+              Back to Assets
+            </Button>
+          </Link>
+          {!readOnly ? (
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={() => setIsEditing(true)}
+            >
+              Edit
+            </Button>
+          ) : null}
         </div>
       </div>
 
       <Card className={styles.panel}>
-        {isEditing ? (
-          <form action={handleSubmit}>
-            <input type="hidden" name="id" value={displayed.id} />
-            <div className={assetStyles.detailFields}>
-              {EDIT_FIELDS.map((f) => (
-                <EditField key={f.key} field={f} stock={displayed} />
-              ))}
-              {READONLY_FIELDS.map((f) => (
-                <ReadOnlyField key={f.key} field={f} stock={stock} />
-              ))}
-            </div>
-            <div className="mt-4 flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setIsEditing(false)}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="submit"
-                variant="primary"
-                size="sm"
-                disabled={isPending}
-                aria-busy={isPending}
-              >
-                {isPending ? (
-                  <>
-                    <Loader2 className="size-4 animate-spin" />
-                    Saving…
-                  </>
-                ) : (
-                  "Save All Changes"
-                )}
-              </Button>
-            </div>
-          </form>
-        ) : (
-          <div className={assetStyles.detailGrid}>
-            <QrCard stock={displayed} />
-            <div className={assetStyles.detailFields}>
-              {EDIT_FIELDS.map((f) => (
-                <ReadOnlyField key={f.key} field={f} stock={displayed} />
-              ))}
-              {READONLY_FIELDS.map((f) => (
-                <ReadOnlyField key={f.key} field={f} stock={displayed} />
-              ))}
-            </div>
+        <div className={assetStyles.detailGrid}>
+          <QrCard stock={displayed} />
+          <div className={assetStyles.detailFields}>
+            {EDIT_FIELDS.map((f) => (
+              <ReadOnlyField key={f.key} field={f} stock={displayed} />
+            ))}
+            {READONLY_FIELDS.map((f) => (
+              <ReadOnlyField key={f.key} field={f} stock={displayed} />
+            ))}
           </div>
-        )}
+        </div>
       </Card>
+
+      {/* Per-piece tags: the QR belongs to the assigned piece, never the
+          stock-level tag. */}
+      <div className={d.unitCard}>
+        <div className={d.unitHead}>
+          <span className={d.cardIcon} aria-hidden="true">
+            <Tag size={14} />
+          </span>
+          <span className={d.unitTitle}>Per-piece tags</span>
+        </div>
+        <div className={d.unitBody}>
+          <AssetUnitsList
+            recordId={displayed.id}
+            fallbackQr={displayed.qr_data_url}
+            fallbackCode={displayed.account_code ?? displayed.item_name}
+          />
+        </div>
+      </div>
+
+      {/* ── Edit overlay: same record sheet as the Issues dialog ───── */}
+      <Dialog
+        open={isEditing}
+        onOpenChange={(open) => {
+          if (!open) setIsEditing(false);
+        }}
+      >
+        <DialogContent className={cn(qr.dialogWide, "sm:max-w-3xl")} showCloseButton={false}>
+          <DialogTitle className="sr-only">Edit stock</DialogTitle>
+          <article className={qr.record}>
+            <header className={qr.header}>
+              <div className={qr.headerBar}>
+                <span className={qr.docTag}>EDIT</span>
+                <span className={qr.docNo}>
+                  {displayed.account_code ?? displayed.item_name ?? "No account code"}
+                </span>
+                <button
+                  type="button"
+                  className={qr.closeBtn}
+                  onClick={() => setIsEditing(false)}
+                  aria-label="Close"
+                  title="Close"
+                >
+                  <X size={16} aria-hidden="true" />
+                </button>
+              </div>
+              <h2 className={qr.headerTitle}>Edit stock</h2>
+              <p className={qr.headerSub}>
+                <strong>{displayed.item_name ?? "Stock item"}</strong> · only the
+                details already recorded on this item are shown.
+              </p>
+            </header>
+
+            <form
+              id="stock-edit-form"
+              action={handleSubmit}
+              className={d.editOverlayBody}
+            >
+              <input type="hidden" name="id" value={displayed.id} />
+              {preservedStockKeys.map((key) => (
+                <input
+                  key={key}
+                  type="hidden"
+                  name={key}
+                  value={fmtEditValue(displayed[key])}
+                />
+              ))}
+
+              <div className={assetStyles.detailFields}>
+                {editFields.map((f) => (
+                  <EditField key={f.key} field={f} stock={displayed} />
+                ))}
+              </div>
+            </form>
+
+            <footer className={qr.footer}>
+              <p className={qr.note}>
+                <Info size={15} aria-hidden="true" />
+                <span>
+                  Blank sections are hidden so existing stock details are never
+                  overwritten. Changes apply to every record view.
+                </span>
+              </p>
+              <div className={qr.actions}>
+                <button
+                  type="button"
+                  className={qr.btnOutline}
+                  onClick={() => setIsEditing(false)}
+                >
+                  <X size={14} aria-hidden="true" /> Cancel
+                </button>
+                <button
+                  type="submit"
+                  form="stock-edit-form"
+                  className={qr.btnPrimary}
+                  disabled={isPending}
+                  aria-busy={isPending}
+                >
+                  {isPending ? (
+                    <>
+                      <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                      Saving…
+                    </>
+                  ) : (
+                    <>
+                      <Save size={14} aria-hidden="true" />
+                      Save changes
+                    </>
+                  )}
+                </button>
+              </div>
+            </footer>
+          </article>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

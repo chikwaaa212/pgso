@@ -69,7 +69,7 @@ describe('prescriptive replenishment', () => {
     )
     assert.equal(result.matchedHistory, 1)
     assert.equal(result.rows[0].suggestedOrderQty, 20)
-    assert.match(result.rows[0].recommendation.title, /Order about 20 ream/)
+    assert.match(result.rows[0].recommendation.title, /Order 20 ream/)
   })
 
   it('falls back to a labelled threshold restock without history', () => {
@@ -91,5 +91,25 @@ describe('prescriptive replenishment', () => {
     assert.equal(result.rows[0].recommendation.rule, 'REPLENISH_OUT_OF_STOCK')
     assert.equal(result.rows[0].recommendation.priority, 'high')
     assert.equal(result.rows[1].recommendation.priority, 'medium')
+  })
+
+  it('sends stock-kind rows to the stock ledger and asset-kind lots to the registry', () => {
+    const result = buildReplenishmentRecommendations(
+      [
+        item({ id: 'stock-1', deliveryKind: 'stock' }),
+        item({ id: 'asset-1', itemName: 'Laptop', deliveryKind: 'asset' }),
+      ],
+      new Map(),
+      '/personnel'
+    )
+    const byId = new Map(
+      result.rows.map((r) => [r.recommendation.id, r.recommendation])
+    )
+    const stock = byId.get('replenishment:critical:stock-1')
+    const assetLot = byId.get('replenishment:critical:asset-1')
+    assert.equal(stock?.kind, 'stock')
+    assert.match(stock?.href ?? '', /^\/personnel\/stocks\?/)
+    assert.equal(assetLot?.kind, 'asset')
+    assert.equal(assetLot?.href, '/personnel/assets?highlight=asset-1')
   })
 })

@@ -124,37 +124,24 @@ export default function InspectionFormLoading() {
       </div>
 
       <div className={styles.form} aria-hidden="true">
-        {/* Row 1 — Delivery Record + Supplier & Document Verification */}
-        <div className={styles.reviewGrid}>
-          <DeliveryReceiptSkeleton />
+        {/* Row 1 — Delivery record + inline item cross-verification */}
+        <DeliveryReceiptSkeleton />
 
-          <Card className={`${styles.card} ${styles.verificationCard}`}>
-            <SectionHeadingSkeleton />
-            <div className={styles.checkList}>
-              {Array.from({ length: 6 }).map((_, i) => (
-                <div key={i} className={styles.checkRow}>
-                  <span className={styles.checkIndex}>
-                    <Pulse className="h-3 w-3" />
-                  </span>
-                  <div className="flex-1">
-                    <Pulse className="h-3.5 w-3/4" />
-                  </div>
-                  <Pulse className="h-9 w-28 rounded-md" />
+        <Card className={`${styles.card} ${styles.verificationCard}`}>
+          <SectionHeadingSkeleton />
+          <div className={styles.itemTableWrap}>
+            <div className="space-y-2.5 p-3">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} className="flex items-center gap-3">
+                  <Pulse className="h-3 w-4" />
+                  <Pulse className="h-3.5 w-40 flex-1" />
+                  <Pulse className="h-3 w-12" />
+                  <Pulse className="h-8 w-24 rounded-md" />
                 </div>
               ))}
             </div>
-            <div className={styles.crossVerifyBanner}>
-              <span className={styles.crossVerifyIcon}>
-                <Pulse className="h-5 w-5" />
-              </span>
-              <span className={styles.crossVerifyText}>
-                <Pulse className="h-3.5 w-48" />
-                <Pulse className="mt-1.5 h-3 w-64" />
-              </span>
-              <Pulse className="h-5 w-16 rounded-full" />
-            </div>
-          </Card>
-        </div>
+          </div>
+        </Card>
 
         {/* Row 2 — Documentary Photos + Inspector Information & Verdict */}
         <div className={styles.reviewGrid}>

@@ -23,7 +23,7 @@ export default function PpmpError({
       </p>
       <p className="leading-relaxed">
         {network
-          ? "The request did not complete — usually a flaky connection or a server restart. Your workbooks were not changed."
+          ? "The request did not complete — usually a flaky connection or a server restart. Your records were not changed."
           : error.message || "Something went wrong while loading this screen."}
       </p>
       <div>

@@ -17,6 +17,7 @@ import {
   Sparkles,
   UserRound,
 } from "lucide-react";
+import { assetSituation } from "@/lib/asset-situation";
 import { getSessionIdentity } from "@/lib/personnel-scope";
 import { cacheKey, withCache } from "@/lib/personnel-cache";
 import prisma from "@/lib/prisma";
@@ -174,21 +175,21 @@ export default async function EmployeeDashboard() {
       value: registryAssets.length,
       hint: "Property under your accountability",
       icon: Package,
-      href: "/employee/assets",
+      href: "/employee/assigned",
     },
     {
       label: "Consumables issued",
       value: stockQuantity,
       hint: `${stockLots.length} stock ${stockLots.length === 1 ? "lot" : "lots"} received`,
       icon: Boxes,
-      href: "/employee/assets",
+      href: "/employee/assigned",
     },
     {
       label: "PAR / ICS documents",
       value: docs.length,
       hint: docs[0] ? `Latest: ${fmtDay(docs[0].doc_date)}` : "Nothing issued yet",
       icon: FileText,
-      href: "/employee/assets",
+      href: "/employee/requests",
     },
     {
       label: "My requests",
@@ -209,12 +210,6 @@ export default async function EmployeeDashboard() {
 
   return (
     <section className={styles.page}>
-      <nav className={styles.crumb} aria-label="Breadcrumb">
-        <span>Employee</span>
-        <span aria-hidden="true">/</span>
-        <span data-current="true">Dashboard</span>
-      </nav>
-
       {/* ---------------- Hero banner ---------------- */}
       <div className={styles.hero}>
         <Image
@@ -257,7 +252,7 @@ export default async function EmployeeDashboard() {
         </div>
 
         <div className={styles.heroActions}>
-          <Link href="/employee/assets" className={styles.heroPrimary}>
+          <Link href="/employee/assigned" className={styles.heroPrimary}>
             <Package size={15} aria-hidden="true" />
             Open my assets
             <ArrowRight size={14} aria-hidden="true" />
@@ -300,7 +295,7 @@ export default async function EmployeeDashboard() {
                   Property and consumables currently under your name
                 </p>
               </div>
-              <Link href="/employee/assets" className={styles.panelLink}>
+              <Link href="/employee/assigned" className={styles.panelLink}>
                 View all
                 <ArrowRight size={13} aria-hidden="true" />
               </Link>
@@ -314,29 +309,40 @@ export default async function EmployeeDashboard() {
               </div>
             ) : (
               <ul className={styles.list}>
-                {assets.slice(0, 5).map((asset) => (
-                  <li key={asset.id} className={styles.row}>
-                    <span className={styles.rowIcon} data-kind={asset.kind}>
-                      {asset.kind === "asset" ? (
-                        <Package size={15} aria-hidden="true" />
-                      ) : (
-                        <Boxes size={15} aria-hidden="true" />
-                      )}
-                    </span>
-                    <span className={styles.rowBody}>
-                      <span className={styles.rowTitle}>
-                        {asset.article ?? asset.description ?? "Issued item"}
-                        {asset.kind === "stock" && asset.quantity
-                          ? ` · ${asset.quantity} ${asset.unit ?? "unit"}`
-                          : ""}
+                {assets.slice(0, 5).map((asset) => {
+                  // Same Status the Assigned page shows: registry state folded
+                  // with open repairs / pending requests. Fall back to the pure
+                  // resolver for payloads cached before `situation` existed.
+                  const situation =
+                    asset.situation ??
+                    assetSituation(
+                      { kind: asset.kind, status: asset.status },
+                      { transferredToMe: asset.transferredToMe ?? false }
+                    );
+                  return (
+                    <li key={asset.id} className={styles.row}>
+                      <span className={styles.rowIcon} data-kind={asset.kind}>
+                        {asset.kind === "asset" ? (
+                          <Package size={15} aria-hidden="true" />
+                        ) : (
+                          <Boxes size={15} aria-hidden="true" />
+                        )}
                       </span>
-                      <span className={styles.rowMeta}>{assetMeta(asset)}</span>
-                    </span>
-                    <span className={styles.rowTag} data-kind={asset.kind}>
-                      {asset.kind === "asset" ? "Property" : "Consumable"}
-                    </span>
-                  </li>
-                ))}
+                      <span className={styles.rowBody}>
+                        <span className={styles.rowTitle}>
+                          {asset.article ?? asset.description ?? "Issued item"}
+                          {asset.kind === "stock" && asset.quantity
+                            ? ` · ${asset.quantity} ${asset.unit ?? "unit"}`
+                            : ""}
+                        </span>
+                        <span className={styles.rowMeta}>{assetMeta(asset)}</span>
+                      </span>
+                      <span className={styles.rowTag} data-tone={situation.tone}>
+                        {situation.label}
+                      </span>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </article>
@@ -499,7 +505,7 @@ export default async function EmployeeDashboard() {
                 <h2 className={styles.panelTitle}>Documents on file</h2>
                 <p className={styles.panelSub}>PAR / ICS accountability copies</p>
               </div>
-              <Link href="/employee/assets" className={styles.panelLink}>
+              <Link href="/employee/requests" className={styles.panelLink}>
                 View
                 <ArrowRight size={13} aria-hidden="true" />
               </Link>

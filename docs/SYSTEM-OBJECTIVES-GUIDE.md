@@ -73,7 +73,7 @@ Basis: source-code review of this repository as of **3 November 2026**. Routes, 
 | Log a delivery | **Operations → Deliveries** (`/personnel/deliveries`) | `/super-admin/deliveries` | — |
 | Record an inspection | **Operations → Inspections** (`/personnel/inspections`) | `/super-admin/inspections` | — |
 | See stock | **Inventory → Stock** (`/personnel/stocks`) | `/super-admin/stocks` | — |
-| See assets | **Inventory → Assets** (`/personnel/assets`) | `/super-admin/assets` | **My Assets** (`/employee/assets`) |
+| See assets | **Inventory → Assets** (`/personnel/assets`) | `/super-admin/assets` | **My Assets** (`/employee/assigned`) |
 | See generated documents | **Records → Documents** (`/personnel/documents`) | `/super-admin/documents` | Own documents under My Assets |
 | See repairs | **Records → Repairs** (`/personnel/repairs`) | `/super-admin/repairs` | Request status under **My Requests** |
 

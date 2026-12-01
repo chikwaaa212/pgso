@@ -1,10 +1,15 @@
 import "server-only";
 
+import { createHash } from "crypto";
+
 /**
  * Header alias dictionary for PPMP workbooks.
  * Matching is always on normalized text (lowercase, alnum-only), so
  * "Quantity and Size", "QUANTITY/SIZE" and "Quantity/Size" all hit.
  */
+
+/** Normalized header text -> parser field, loaded from the editable DB table. */
+export type SynonymMap = Record<string, string>;
 
 // GPPB 12-col signature tokens. A row scoring >= HEADER_MIN_SCORE is the
 // header anchor. Tokens were taken from the actual sample files
@@ -67,9 +72,51 @@ export const FIELD_ALIASES: Record<string, string[]> = {
   ],
   docs: ["attachedsupportingdocuments", "supportingdocs", "supportingdocuments"],
   remarks: ["remarks", "schedule"],
-  code: ["code", "accountcode", "itemno", "itemnumber"],
+  pap: ["papcode", "pap", "programactivityproject", "projectcode"],
+  uacs: ["uacscode", "uacs", "accountcode", "accounttitle"],
+  code: ["code", "itemno", "itemnumber"],
   office: ["office", "enduser", "enduserorimplementingunit", "implementingunit"],
 };
+
+/** Month header labels accepted for monthly-schedule layouts (Jan = 1). */
+export const MONTH_ALIASES: Record<string, number[]> = {
+  "1": [1],
+  jan: [1],
+  january: [1],
+  feb: [2],
+  february: [2],
+  mar: [3],
+  march: [3],
+  apr: [4],
+  april: [4],
+  may: [5],
+  jun: [6],
+  june: [6],
+  jul: [7],
+  july: [7],
+  aug: [8],
+  august: [8],
+  sep: [9],
+  sept: [9],
+  september: [9],
+  oct: [10],
+  october: [10],
+  nov: [11],
+  november: [11],
+  dec: [12],
+  december: [12],
+};
+
+/** Detect month-schedule columns from a header row (0-based indexes). */
+export function monthColumns(headerRaw: string[]): Map<number, number> {
+  const out = new Map<number, number>();
+  headerRaw.forEach((raw, idx) => {
+    const norm = normalizeHeader(raw).replace(/^(month|mo)/, "");
+    const months = MONTH_ALIASES[norm];
+    if (months && months.length === 1) out.set(idx, months[0]);
+  });
+  return out;
+}
 
 export function normalizeHeader(value: unknown): string {
   if (value === null || value === undefined) return "";
@@ -89,13 +136,23 @@ export function normalizeHeader(value: unknown): string {
     .replace(/[^a-z0-9]/g, "");
 }
 
-/** Count of GPPB signature tokens present in a row's normalized cells. */
-export function scoreHeaderRow(cells: string[]): number {
+/** Count of recognizable header tokens in a row's normalized cells. */
+export function scoreHeaderRow(cells: string[], synonyms?: SynonymMap): number {
   const joined = ` ${cells.join(" ")} `;
   let score = 0;
   for (const token of SIGNATURE_TOKENS) {
     if (joined.includes(token)) score++;
   }
+  // Renamed/split headers may miss every GPPB signature token. A row that
+  // names at least three known fields (built-in aliases + editable synonyms)
+  // also qualifies, without letting ordinary data rows through.
+  const fields = new Set<string>();
+  for (const cell of cells) {
+    if (!cell) continue;
+    const field = canonicalField(cell, synonyms);
+    if (field) fields.add(field);
+  }
+  if (fields.size >= 3) score = Math.max(score, Math.min(fields.size, 6));
   return score;
 }
 
@@ -116,9 +173,28 @@ export function isPivotHeaderRow(cells: string[], colCount: number): boolean {
   );
 }
 
-export function canonicalField(normalized: string): string | null {
+export function canonicalField(normalized: string, synonyms?: SynonymMap): string | null {
+  if (!normalized) return null;
+  if (synonyms) {
+    const exact = synonyms[normalized];
+    if (exact) return exact;
+    for (const [key, field] of Object.entries(synonyms)) {
+      if (normalized.startsWith(key)) return field;
+    }
+  }
   for (const [field, aliases] of Object.entries(FIELD_ALIASES)) {
     if (aliases.some((a) => normalized === a || normalized.startsWith(a))) return field;
   }
   return null;
+}
+
+/**
+ * Stable layout fingerprint from a header row. Blanks are preserved so two
+ * layouts with the same labels in different columns do not collide.
+ */
+export function layoutFingerprint(labels: string[]): string {
+  return createHash("sha256")
+    .update(labels.map((label) => normalizeHeader(label)).join("|"))
+    .digest("hex")
+    .slice(0, 32);
 }

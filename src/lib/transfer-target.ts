@@ -8,11 +8,27 @@
  * import it directly.
  */
 
+export interface TransferDestination {
+  name: string
+  /** Optional "New location" typed on the transfer request. */
+  location: string
+}
+
 /** First line is machine-readable: "Transfer to NAME [— LOCATION]". */
-export function parseTransferTarget(description: string): string {
+export function parseTransferDestination(
+  description: string
+): TransferDestination {
   const first = (description ?? '').split('\n')[0] ?? ''
   const m = first.match(/^Transfer to (.+?)(?: — (.+))?$/)
-  return (m?.[1] ?? '').trim()
+  return {
+    name: (m?.[1] ?? '').trim(),
+    location: (m?.[2] ?? '').trim(),
+  }
+}
+
+/** Just the receiving person / office name. */
+export function parseTransferTarget(description: string): string {
+  return parseTransferDestination(description).name
 }
 
 /** Exact (case-insensitive) address match. Empty names never match. */

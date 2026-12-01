@@ -398,7 +398,7 @@
 /* Level pill: the shared registry column clips long labels mid-word
    ("No reorder poin…"), so widen the column and let the pill render whole. */
 .table th.statusCol {
-  width: 13%;
+  width: 10%;
 }
 
 .table tbody td.statusCell {
@@ -408,7 +408,7 @@
 
 @media (max-width: 1100px) {
   .table th.statusCol {
-    width: 14%;
+    width: 11%;
   }
 }
 

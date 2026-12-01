@@ -8,7 +8,6 @@ import {
   Check,
   CheckCheck,
   Clock,
-  Eye,
   Inbox,
   Package,
   Plus,
@@ -50,6 +49,7 @@ import {
 } from "./actions";
 import { IssuanceEvaluateDialog } from "@/components/personnel/IssuanceDialog";
 import { RequestQrButton } from "@/components/personnel/RequestQrButton";
+import { RequestIssuanceButton } from "./request-issuance-button";
 import { ScanTransferDialog } from "@/components/personnel/ScanTransferDialog";
 import { useScanPrefill } from "@/hooks/use-scan-prefill";
 import type { ScannedAssetPrefill } from "@/lib/scan-actions";
@@ -58,6 +58,7 @@ import {
   type RequestStatus,
 } from "./request-types";
 import { formatPeso } from "@/lib/issuance-rules";
+import { parseTransferDestination } from "@/lib/transfer-target";
 import { TablePager, FIXED_PAGE_SIZE } from "@/components/personnel/TablePager";
 import { useCachedAction } from "@/hooks/use-cached-action";
 import { buildQueryKey, resourcePrefix } from "@/lib/query-keys";
@@ -66,6 +67,13 @@ import RequestsLoading from "./loading";
 import req from "./page.module.css";
 import { EmptySearchState } from "@/components/personnel/EmptySearchState";
 import { portalFromPathname } from "@/lib/portal-path";
+import { cn } from "@/lib/utils";
+
+/** Yellow 24px action buttons — same treatment as Issues / Assets / Inspections. */
+const ACTION_BTN = cn(
+  "h-6 gap-1.5 rounded-[4px] border border-yellow-500 bg-yellow-500 px-3 text-xs font-semibold",
+  "text-navy-900 opacity-[0.85] transition-colors hover:bg-yellow-400 hover:text-navy-900 hover:opacity-100 disabled:opacity-40"
+);
 
 function tone(status: string | null) {
   if (status === "approved") return "info";
@@ -92,6 +100,21 @@ function statusLabel(status: string | null) {
   return value.charAt(0).toUpperCase() + value.slice(1);
 }
 
+/** Item column main line — drop the catalog code prefix so the name is not
+ *  repeated with the code shown underneath (e.g. "AST-… — asdas" → "asdas"). */
+function itemName(label: string | null, accountCode: string | null) {
+  if (!label) return "—";
+  const code = accountCode?.trim();
+  if (code && label.startsWith(`${code} — `)) return label.slice(code.length + 3);
+  return label;
+}
+
+/** Transfers and new assignments are closed through the issuance evaluation
+ *  (check → PAR/ICS → sign → record), so they never get a plain Approve. */
+function requiresEvaluation(requestType: string | null) {
+  return requestType === "transfer" || requestType === "new_assignment";
+}
+
 const STATUS_TABS = [
   { value: "all", label: "All" },
   { value: "pending", label: "Pending" },
@@ -106,6 +129,7 @@ const TYPE_FILTERS = [
   { value: "new_assignment", label: "New Assignment" },
   { value: "repair", label: "Repair" },
   { value: "disposal", label: "Disposal" },
+  { value: "return", label: "Return" },
   { value: "stock_replenishment", label: "Stock Replenishment" },
 ] as const;
 
@@ -355,8 +379,6 @@ function PersonnelRequestsContent() {
     }
   );
   const baseRows = useMemo(() => snapshot?.rows ?? [], [snapshot]);
-  // Server total for the whole queue (the loaded window may be shorter).
-  const queueTotal = snapshot?.total ?? 0;
   // Local optimistic copy — takes over display while an approve / reject /
   // complete write confirms in the background. Cleared whenever fresh
   // server rows arrive so server truth always wins.
@@ -530,13 +552,16 @@ function PersonnelRequestsContent() {
     };
   }, [filteredRows, loading, pageSize, searchParams]);
 
-  const pendingCount = rows.filter(
-    (r) => (r.status ?? "pending") === "pending"
-  ).length;
-  const approvedCount = rows.filter((r) => r.status === "approved").length;
-  const completedCount = rows.filter((r) => r.status === "completed").length;
   const hasFilters =
     query.trim() !== "" || statusTab !== "all" || typeFilter !== "all";
+
+  // Transfers carry their destination in the machine-readable first line of
+  // the description; the evaluation dialog uses it for the default purpose
+  // and to preselect the receiving employee.
+  const issuanceTransfer =
+    issuanceRequest && issuanceRequest.request_type === "transfer"
+      ? parseTransferDestination(issuanceRequest.description)
+      : null;
 
   // Cold start only: background refetches keep the loaded rows visible
   // instead of flashing the skeleton (no stale stack on every keystroke).
@@ -564,11 +589,12 @@ function PersonnelRequestsContent() {
     const note = actionNote;
     const prevRows = rows;
     const nowIso = new Date().toISOString();
-    // Approving closes transfer / repair / stock-replenishment requests out in
-    // one step on the server, so paint "completed" optimistically to match
-    // (new assignments are evaluated through the issuance dialog instead).
+    // Approving closes repair / stock-replenishment requests out in one step
+    // on the server, so paint "completed" optimistically to match (new
+    // assignments and asset transfers are evaluated through the issuance
+    // dialog instead).
     const optimisticStatus: RequestStatus =
-      status === "approved" && target.request_type !== "new_assignment"
+      status === "approved" && !requiresEvaluation(target.request_type)
         ? "completed"
         : status;
     const copy =
@@ -745,6 +771,7 @@ function PersonnelRequestsContent() {
             })
           : [],
       item_count: requestType === "new_assignment" ? lines.length : 1,
+      issuance: null,
     };
     setSaving(true);
     setFormError("");
@@ -867,22 +894,16 @@ function PersonnelRequestsContent() {
   return (
     <section className={req.section}>
       <PageHeader
-        eyebrow="Request queue"
         title="Requests"
-        subtitle="Review requests sent to you, then approve, reject, or complete them. Use ‘New request’ to file one for an employee."
-        meta={`${queueTotal.toLocaleString("en-PH")} request${
-          queueTotal === 1 ? "" : "s"
-        } ${isAdminPortal ? "across all employees" : "in your queue"}`}
         actions={
           <div className={req.headerActions}>
             <Button
               type="button"
-              variant="warning"
               onClick={() => {
                 resetForm();
                 setDialogOpen(true);
               }}
-              className="h-6 gap-1.5 rounded-[4px] px-3 text-xs font-semibold"
+              className={ACTION_BTN}
             >
               <Plus size={14} aria-hidden="true" />
               New request
@@ -890,49 +911,6 @@ function PersonnelRequestsContent() {
           </div>
         }
       />
-
-      <div className={req.summary}>
-        <article className={req.summaryCard} data-tone="info">
-          <span className={req.summaryIcon}>
-            <Inbox size={16} aria-hidden="true" />
-          </span>
-          <div className={req.summaryBody}>
-            <p className={req.summaryLabel}>
-              {isAdminPortal ? "All requests" : "In your queue"}
-            </p>
-            <p className={req.summaryValue}>{queueTotal}</p>
-            <p className={req.summaryMeta}>
-              {isAdminPortal
-                ? "Filed by employees and personnel"
-                : "All statuses sent to you"}
-            </p>
-          </div>
-        </article>
-
-        <article className={req.summaryCard} data-tone="warn">
-          <span className={req.summaryIcon}>
-            <Clock size={16} aria-hidden="true" />
-          </span>
-          <div className={req.summaryBody}>
-            <p className={req.summaryLabel}>Pending in queue</p>
-            <p className={req.summaryValue}>{pendingCount}</p>
-            <p className={req.summaryMeta}>Needs your decision</p>
-          </div>
-        </article>
-
-        <article className={req.summaryCard} data-tone="ok">
-          <span className={req.summaryIcon}>
-            <CheckCheck size={16} aria-hidden="true" />
-          </span>
-          <div className={req.summaryBody}>
-            <p className={req.summaryLabel}>Approved in queue</p>
-            <p className={req.summaryValue}>{approvedCount}</p>
-            <p className={req.summaryMeta}>
-              {completedCount} completed · ready to close out
-            </p>
-          </div>
-        </article>
-      </div>
 
       {actionError ? (
         <p className={req.errorBanner} role="alert">
@@ -1034,12 +1012,11 @@ function PersonnelRequestsContent() {
               </p>
               <Button
                 type="button"
-                variant="warning"
                 onClick={() => {
                   resetForm();
                   setDialogOpen(true);
                 }}
-                className="mt-1 h-6 gap-1.5 rounded-[4px] px-3 text-xs font-semibold"
+                className={`mt-1 ${ACTION_BTN}`}
               >
                 <Plus size={14} aria-hidden="true" />
                 New request
@@ -1052,10 +1029,13 @@ function PersonnelRequestsContent() {
               <thead>
                 <tr>
                   <th>Requester</th>
+                  <th>Request type</th>
                   <th>Item</th>
                   <th>Requested</th>
                   <th>Status</th>
-                  <th className={req.actionsHead}>Actions</th>
+                  <th className={req.viewHead}>QR record</th>
+                  <th className={req.viewHead}>Documents</th>
+                  <th className={req.actionsHead}>Evaluate</th>
                 </tr>
               </thead>
               <tbody>
@@ -1084,18 +1064,20 @@ function PersonnelRequestsContent() {
                           <span className={req.personCell}>
                             {r.employee_name}
                           </span>
-                          <span
-                            className={req.typeBadge}
-                            data-type={r.request_type}
-                          >
-                            {requestTypeLabel(r.request_type)}
-                          </span>
+                        </span>
+                      </td>
+                      <td className={req.typeCell}>
+                        <span
+                          className={req.typeBadge}
+                          data-type={r.request_type}
+                        >
+                          {requestTypeLabel(r.request_type)}
                         </span>
                       </td>
                       <td>
                         <span className={req.itemCell}>
                           <span className={req.itemMain}>
-                            {r.asset_label ?? "—"}
+                            {itemName(r.asset_label, r.account_code)}
                           </span>
                           <span className={req.itemSub}>
                             {r.account_code ?? r.description ?? "—"}
@@ -1114,30 +1096,54 @@ function PersonnelRequestsContent() {
                         </span>
                       </td>
                       <td
+                        className={req.viewCell}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <RequestQrButton requestId={r.id} />
+                      </td>
+                      <td
+                        className={req.viewCell}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {r.issuance ? (
+                          <RequestIssuanceButton issuance={r.issuance} />
+                        ) : (
+                          <span className={req.muted}>—</span>
+                        )}
+                      </td>
+                      <td
                         className={req.actionsCell}
                         onClick={(e) => e.stopPropagation()}
                       >
                         <div className={req.rowActions}>
-                          <button
-                            type="button"
-                            className={req.rowActionMuted}
-                            title="Open request details"
-                            onClick={openDetails}
-                          >
-                            <Eye size={13} aria-hidden="true" />
-                            View
-                          </button>
                           {status === "pending" ? (
-                            r.request_type === "new_assignment" ? (
+                            requiresEvaluation(r.request_type) ? (
                               <button
                                 type="button"
                                 disabled={busy}
                                 className={req.rowAction}
-                                title="Review the items and issue them to the employee"
+                                title={
+                                  r.request_type === "transfer"
+                                    ? "Evaluate the transfer and prepare its PAR/ICS"
+                                    : "Review the items and issue them to the employee"
+                                }
                                 onClick={() => {
                                   setIssuanceRequest(r);
                                   setIssuanceOpen(true);
                                 }}
+                              >
+                                <Check size={13} aria-hidden="true" />
+                                {busy ? "Working…" : "Evaluate"}
+                              </button>
+                            ) : r.request_type === "repair" ||
+                              r.request_type === "disposal" ||
+                              r.request_type === "return" ? (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                className={req.rowAction}
+                                title={`Open the ${r.request_type} request details, then approve or reject it`}
+                                onClick={openDetails}
                               >
                                 <Check size={13} aria-hidden="true" />
                                 {busy ? "Working…" : "Evaluate"}
@@ -1165,9 +1171,7 @@ function PersonnelRequestsContent() {
                               <CheckCheck size={13} aria-hidden="true" />
                               {busy ? "Working…" : "Complete"}
                             </button>
-                          ) : status === "completed" ? (
-                            <RequestQrButton requestId={r.id} />
-                          ) : (
+                          ) : status === "completed" ? null : (
                             <span className={req.muted}>No action</span>
                           )}
                         </div>
@@ -1196,10 +1200,11 @@ function PersonnelRequestsContent() {
           <DialogHeader>
             <DialogTitle>New request</DialogTitle>
             <DialogDescription>
-              File a transfer, new-asset assignment, repair, or disposal
+              File a transfer, new-asset assignment, repair, disposal, or return
               request for an employee — or a stock replenishment request for
               the admin to restock inventory. Repair approvals create a repair
-              ticket; disposal approvals retire the asset.
+              ticket; disposal approvals mark the asset disposed; return
+              approvals put the item back in the available pool.
             </DialogDescription>
           </DialogHeader>
 
@@ -1275,7 +1280,7 @@ function PersonnelRequestsContent() {
                         Repair — report an asset for repair
                       </SelectItem>
                       <SelectItem value="disposal">
-                        Disposal — retire an unserviceable or obsolete asset
+                        Disposal — dispose of an unserviceable or obsolete asset
                       </SelectItem>
                       <SelectItem value="stock_replenishment">
                         Stock replenishment — request add stock / restock from
@@ -1471,8 +1476,19 @@ function PersonnelRequestsContent() {
                                   </SelectValue>
                                 </SelectTrigger>
                                 <SelectContent className={req.itemSelectContent}>
+                                  {/* Hide items already picked on another line
+                                      so the same asset/stock lot is never
+                                      filed twice on one request. */}
                                   <ItemChoices
-                                    items={assetChoices}
+                                    items={assetChoices.filter(
+                                      (choice) =>
+                                        choice.id === line.assetId ||
+                                        !lines.some(
+                                          (other) =>
+                                            other.key !== line.key &&
+                                            other.assetId === choice.id
+                                        )
+                                    )}
                                     disableUnavailable
                                   />
                                 </SelectContent>
@@ -1839,6 +1855,7 @@ function PersonnelRequestsContent() {
           ) : null}
 
           <DialogFooter>
+            {detail ? <RequestQrButton requestId={detail.id} /> : null}
             {detail && (detail.status ?? "pending") === "pending" ? (
               <>
                 <button
@@ -1853,7 +1870,7 @@ function PersonnelRequestsContent() {
                   <X size={13} aria-hidden="true" />
                   Reject
                 </button>
-                {detail.request_type === "new_assignment" ? (
+                {requiresEvaluation(detail.request_type) ? (
                   <button
                     type="button"
                     className={req.rowAction}
@@ -1894,8 +1911,6 @@ function PersonnelRequestsContent() {
                 <CheckCheck size={13} aria-hidden="true" />
                 Complete request
               </button>
-            ) : detail && detail.status === "completed" ? (
-              <RequestQrButton requestId={detail.id} />
             ) : null}
           </DialogFooter>
         </DialogContent>
@@ -1906,7 +1921,7 @@ function PersonnelRequestsContent() {
           <DialogHeader>
             <DialogTitle>
               {actionStatus === "approved"
-                ? actionRow && actionRow.request_type !== "new_assignment"
+                ? actionRow && !requiresEvaluation(actionRow.request_type)
                   ? "Approve & complete request"
                   : "Approve request"
                 : actionStatus === "rejected"
@@ -2021,7 +2036,7 @@ function PersonnelRequestsContent() {
               className="h-6 gap-1.5 rounded-[4px] px-3 text-xs font-semibold"
             >
               {actionStatus === "approved"
-                ? actionRow && actionRow.request_type !== "new_assignment"
+                ? actionRow && !requiresEvaluation(actionRow.request_type)
                   ? "Approve & complete"
                   : "Approve"
                 : actionStatus === "rejected"
@@ -2058,8 +2073,12 @@ function PersonnelRequestsContent() {
                   employee_id: issuanceRequest.employee_id,
                   employee_name: issuanceRequest.employee_name,
                   asset_id: issuanceRequest.asset_id,
+                  request_type: issuanceRequest.request_type,
+                  transfer_to: issuanceTransfer?.name || null,
+                  new_location: issuanceTransfer?.location || null,
                   lines: (issuanceRequest.lines ?? []).map((l) => ({
                     asset_id: l.asset_id,
+                    kind: l.kind,
                     quantity: l.quantity,
                     unit_cost: l.unit_cost,
                     description: l.description,
@@ -2072,6 +2091,16 @@ function PersonnelRequestsContent() {
             setIssuanceRequest(null);
             reload();
           }}
+          onReject={
+            issuanceRequest
+              ? () => {
+                  const row = issuanceRequest;
+                  setIssuanceOpen(false);
+                  setIssuanceRequest(null);
+                  openAction(row, "rejected");
+                }
+              : undefined
+          }
         />
       ) : null}
     </section>

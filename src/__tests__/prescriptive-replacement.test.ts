@@ -59,6 +59,25 @@ describe('prescriptive replacement rules', () => {
     assert.equal(rows[0].priority, 'high')
   })
 
+  it('uses the QR/property code, not the legacy account code, as the asset code', () => {
+    const rows = buildReplacementRecommendations(
+      [
+        asset({
+          condition: 'unserviceable',
+          propertyNumber: '10605010',
+          qrCode: 'PGSO-2024-0001',
+        }),
+      ],
+      new Map(),
+      new Set(),
+      '/personnel',
+      NOW
+    )
+    assert.equal(rows[0].identifier, 'PGSO-2024-0001')
+    assert.match(rows[0].title, /PGSO-2024-0001/)
+    assert.doesNotMatch(rows[0].title, /10605010/)
+  })
+
   it('recommends repair-vs-replace when an unserviceable asset has an open ticket', () => {
     const history = summarizeRepairs(
       [repair({ status: 'pending' })],
@@ -134,20 +153,20 @@ describe('prescriptive replacement rules', () => {
     assert.equal(rows.length, 0)
   })
 
-  it('flags retired assets without disposal paperwork only', () => {
-    const retired = asset({ status: 'retired', condition: 'unserviceable' })
+  it('flags disposed assets without disposal paperwork only', () => {
+    const disposed = asset({ status: 'disposed', condition: 'unserviceable' })
     const missing = buildReplacementRecommendations(
-      [retired],
+      [disposed],
       new Map(),
       new Set(),
       '/personnel',
       NOW
     )
-    assert.equal(missing[0].rule, 'RETIRED_DOCUMENTATION')
+    assert.equal(missing[0].rule, 'DISPOSED_DOCUMENTATION')
     assert.equal(missing[0].priority, 'low')
 
     const documented = buildReplacementRecommendations(
-      [retired],
+      [disposed],
       new Map(),
       new Set(['a1']),
       '/personnel',

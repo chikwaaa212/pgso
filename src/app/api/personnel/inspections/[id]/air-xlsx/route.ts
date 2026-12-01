@@ -66,18 +66,35 @@ export async function GET(
   const ref = delivery.id.slice(0, 8).toUpperCase();
 
   const checks = inspection?.item_checks ?? [];
-  const items = delivery.items.map((item) => ({
-     stockNo: val(delivery.account_code),
-    description: item.item_name,
-    unit: item.unit ?? "",
-    qty: checks.find((c) => c.itemId === item.id)?.actualQty ?? item.quantity,
-  }));
+  const peso = (n: number) =>
+    n.toLocaleString("en-PH", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+  const items = delivery.items.map((item) => {
+    const qty =
+      checks.find((c) => c.itemId === item.id)?.actualQty ?? item.quantity;
+    const unitCost = item.unit_cost ?? null;
+    return {
+      stockNo: val(delivery.account_code),
+      description: item.item_name,
+      unit: item.unit ?? "",
+      qty,
+      unitCost: unitCost != null ? peso(unitCost) : "",
+      totalCost: unitCost != null ? peso(unitCost * qty) : "",
+    };
+  });
 
   const poNoDate = delivery.po_reference
     ? `${delivery.po_reference}${delivery.date_delivered ? ` / ${fmt(delivery.date_delivered)}` : ""}`
     : fmt(delivery.date_delivered);
 
-  const wb = buildAirWorkbook({
+  // A passed inspection means the full PO quantity arrived, so the acceptance
+  // block is Complete even if the delivery row still says otherwise.
+  const passed =
+    (inspection?.result ?? delivery.inspection_status) === "passed";
+
+  const wb = await buildAirWorkbook({
     entity: val(q.get("entity")),
     supplier: val(delivery.supplier),
     poNoDate: val(poNoDate),
@@ -92,11 +109,10 @@ export async function GET(
     // From the saved inspection record (questioning page)
     dateInspected: inspection ? fmt(inspection.inspection_date) : "",
     inspectorName: inspection?.inspector_name ?? "",
-    inspectionPassed:
-      (inspection?.result ?? delivery.inspection_status) === "passed",
+    inspectionPassed: passed,
     dateReceived: fmt(delivery.date_delivered),
-    complete: delivery.delivery_status === "complete",
-    partial: delivery.delivery_status === "partial",
+    complete: passed || delivery.delivery_status === "complete",
+    partial: !passed && delivery.delivery_status === "partial",
     custodianName: delivery.recipient_name ?? "",
   });
 

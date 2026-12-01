@@ -231,34 +231,35 @@ export async function getRecentRequests(
     const take = Number.isFinite(limit)
       ? Math.min(Math.max(Math.floor(limit), 1), 100)
       : 5
-    const rows = await prisma.request.findMany({
-      where: scope.isSuperAdmin ? undefined : { recipient_id: scope.userId },
-      orderBy: { date_requested: 'desc' },
-      take,
-      select: {
-        id: true,
-        request_type: true,
-        status: true,
-        employee_id: true,
-        date_requested: true,
-      },
-    })
-    const names = new Map<string, string>()
-    if (rows.length > 0) {
-      const profiles = await prisma.profile
-        .findMany({
-          where: { id: { in: [...new Set(rows.map((r) => r.employee_id))] } },
-          select: { id: true, full_name: true },
-        })
-        .catch(() => [] as { id: string; full_name: string | null }[])
-      for (const p of profiles) names.set(p.id, p.full_name ?? 'Unknown')
+    // Join the employee name in the same round-trip. The previous
+    // findMany + profile lookup was two sequential DB calls (~2× the
+    // network RTT to the remote pooler) for five dashboard rows.
+    interface RecentRequestDb {
+      id: string
+      request_type: string
+      status: string | null
+      date_requested: Date | string | null
+      employee_name: string | null
     }
+    const rows = await prisma.$queryRaw<RecentRequestDb[]>`
+      SELECT r.id::text AS id,
+             r.request_type,
+             r.status,
+             r.date_requested,
+             p.full_name AS employee_name
+      FROM requests r
+      LEFT JOIN profiles p ON p.id = r.employee_id
+      WHERE ${scope.isSuperAdmin}::boolean OR r.recipient_id = ${scope.userId}::uuid
+      ORDER BY r.date_requested DESC
+      LIMIT ${take}`
     return rows.map((r) => ({
       id: r.id,
       request_type: r.request_type,
       status: r.status,
-      employee_name: names.get(r.employee_id) ?? 'Unknown employee',
-      date_requested: r.date_requested?.toISOString() ?? null,
+      employee_name: r.employee_name ?? 'Unknown employee',
+      date_requested: r.date_requested
+        ? new Date(r.date_requested).toISOString()
+        : null,
     }))
   } catch (e) {
     console.error('[getRecentRequests]', e)
@@ -293,65 +294,37 @@ export async function getRecentRepairs(
     const scope = scopeOverride ?? (await getPersonnelScope())
     if (scope.isEmpty || !scope.userId) return []
     const me = scope.userId
+    // Asset label joined in the same round-trip (was repairs query + asset
+    // lookup = two sequential DB calls).
     interface RepairRecentDb {
       id: string
       description: string
       status: string | null
       technician: string | null
-      asset_id: string
       repair_date: Date | string
+      asset_label: string | null
     }
-    let rows: RepairRecentDb[] = []
-    try {
-      rows = scope.isSuperAdmin
-        ? await prisma.$queryRaw<RepairRecentDb[]>`
-        SELECT id::text AS id, description, status, technician,
-               asset_id::text AS asset_id, repair_date
-        FROM repairs
-        ORDER BY created_at DESC LIMIT ${limit}`
-        : await prisma.$queryRaw<RepairRecentDb[]>`
-        SELECT id::text AS id, description, status, technician,
-               asset_id::text AS asset_id, repair_date
-        FROM repairs
-        WHERE created_by = ${me}::uuid
-        ORDER BY created_at DESC LIMIT ${limit}`
-    } catch {
-      // Column missing (migration not applied yet) → fail closed for
-      // personnel (never the whole table); super_admin keeps the fallback.
-      if (!scope.isSuperAdmin) return []
-      const fallback = await prisma.repair.findMany({
-        orderBy: { created_at: 'desc' },
-        take: limit,
-        select: {
-          id: true,
-          description: true,
-          status: true,
-          technician: true,
-          asset_id: true,
-          repair_date: true,
-        },
-      })
-      rows = fallback
-    }
-    const assetMap = new Map<string, string>()
-    if (rows.length > 0) {
-      const assets = await prisma.asset
-        .findMany({
-          where: { id: { in: [...new Set(rows.map((r) => r.asset_id))] } },
-          select: { id: true, article: true, description: true, qr_code: true },
-        })
-        .catch(() => [] as { id: string; article: string | null; description: string | null; qr_code: string | null }[])
-      for (const a of assets) {
-        const bits = [a.qr_code, a.article, a.description].filter(Boolean) as string[]
-        assetMap.set(a.id, bits.length > 0 ? bits.join(' — ').slice(0, 60) : 'Asset')
-      }
-    }
+    const rows = await prisma.$queryRaw<RepairRecentDb[]>`
+      SELECT rp.id::text AS id,
+             rp.description,
+             rp.status,
+             rp.technician,
+             rp.repair_date,
+             COALESCE(
+               NULLIF(LEFT(CONCAT_WS(' — ', a.qr_code, a.article, a.description), 60), ''),
+               'Asset'
+             ) AS asset_label
+      FROM repairs rp
+      LEFT JOIN assets a ON a.id = rp.asset_id
+      WHERE ${scope.isSuperAdmin}::boolean OR rp.created_by = ${me}::uuid
+      ORDER BY rp.created_at DESC
+      LIMIT ${limit}`
     return rows.map((r) => ({
       id: r.id,
       description: r.description,
       status: r.status,
       technician: r.technician,
-      asset_label: assetMap.get(r.asset_id) ?? null,
+      asset_label: r.asset_label,
       repair_date:
         r.repair_date instanceof Date
           ? r.repair_date.toISOString().slice(0, 10)
@@ -388,46 +361,31 @@ export async function getRecentIssuances(
     const scope = scopeOverride ?? (await getPersonnelScope())
     if (scope.isEmpty || !scope.userId) return []
     const me = scope.userId
-    const rows = scope.isSuperAdmin
-      ? await prisma.$queryRaw<
-      {
-        id: string
-        doc_type: string
-        doc_no: string | null
-        employee_id: string
-        created_at: Date | string | null
-      }[]
-    >`
-      SELECT id::text AS id, doc_type, doc_no,
-             employee_id::text AS employee_id, created_at
-      FROM issuance_records ORDER BY created_at DESC LIMIT ${limit}`
-      : await prisma.$queryRaw<
-      {
-        id: string
-        doc_type: string
-        doc_no: string | null
-        employee_id: string
-        created_at: Date | string | null
-      }[]
-    >`
-      SELECT id::text AS id, doc_type, doc_no,
-             employee_id::text AS employee_id, created_at
-      FROM issuance_records WHERE created_by = ${me}::uuid ORDER BY created_at DESC LIMIT ${limit}`
-    const names = new Map<string, string>()
-    if (rows.length > 0) {
-      const profiles = await prisma.profile
-        .findMany({
-          where: { id: { in: [...new Set(rows.map((r) => r.employee_id))] } },
-          select: { id: true, full_name: true },
-        })
-        .catch(() => [] as { id: string; full_name: string | null }[])
-      for (const p of profiles) names.set(p.id, p.full_name ?? 'Unknown')
+    // Name joined in the same round-trip (was issuances query + profile
+    // lookup = two sequential DB calls).
+    interface RecentIssuanceDb {
+      id: string
+      doc_type: string
+      doc_no: string | null
+      employee_name: string | null
+      created_at: Date | string | null
     }
+    const rows = await prisma.$queryRaw<RecentIssuanceDb[]>`
+      SELECT ir.id::text AS id,
+             ir.doc_type,
+             ir.doc_no,
+             p.full_name AS employee_name,
+             ir.created_at
+      FROM issuance_records ir
+      LEFT JOIN profiles p ON p.id = ir.employee_id
+      WHERE ${scope.isSuperAdmin}::boolean OR ir.created_by = ${me}::uuid
+      ORDER BY ir.created_at DESC
+      LIMIT ${limit}`
     return rows.map((r) => ({
       id: r.id,
       doc_type: r.doc_type,
       doc_no: r.doc_no,
-      employee_name: names.get(r.employee_id) ?? 'Unknown employee',
+      employee_name: r.employee_name ?? 'Unknown employee',
       created_at:
         r.created_at instanceof Date
           ? r.created_at.toISOString()
@@ -454,7 +412,24 @@ export interface DashboardSnapshot {
   recentIssuances: RecentIssuanceRow[]
   aging: import('@/lib/reporting-queries').AgingReport
   conditions: import('@/lib/reporting-queries').AssetConditionReport
-  recommendationCount: number
+}
+
+/**
+ * Recommendation count for the dashboard card, loaded separately from the
+ * snapshot. The prescriptive overview scans the asset/inventory/issuance
+ * history (two sequential query rounds) just to reduce to a number; putting
+ * it in the snapshot made every dashboard paint wait on it. Loaded in its own
+ * request, the card fills in a moment later while the rest of the dashboard
+ * is already interactive.
+ */
+export async function getDashboardRecommendationCount(): Promise<number> {
+  try {
+    const { getRecommendationCount } = await import('@/lib/prescriptive-queries')
+    return await getRecommendationCount('personnel')
+  } catch (e) {
+    console.error('[getDashboardRecommendationCount]', e)
+    return 0
+  }
 }
 
 /**
@@ -469,10 +444,9 @@ export async function getDashboardSnapshot(): Promise<DashboardSnapshot> {
     const { getMonthlyOverview, getRecentDeliveries } = await import(
       '../inspections/actions'
     )
-    // Resolve scope once and thread it — 7 readers sharing one Auth+profile
-    // lookup instead of 7 independent getUser+profile chains.
+    // Resolve scope once and thread it — readers sharing one Auth+profile
+    // lookup instead of independent getUser+profile chains.
     const { getPersonnelScope } = await import('@/lib/personnel-scope')
-    const { getRecommendationCount } = await import('@/lib/prescriptive-queries')
     const scope = await getPersonnelScope()
     const [
       stats,
@@ -484,7 +458,6 @@ export async function getDashboardSnapshot(): Promise<DashboardSnapshot> {
       recentIssuances,
       aging,
       conditions,
-      recommendationCount,
     ] = await Promise.all([
       getOperationsStats(scope),
       getMonthlyOverview(scope),
@@ -495,7 +468,6 @@ export async function getDashboardSnapshot(): Promise<DashboardSnapshot> {
       getRecentIssuances(5, scope),
       getAgingReport({ portal: 'personnel' }),
       getAssetConditionReport(),
-      getRecommendationCount('personnel'),
     ])
     return {
       stats,
@@ -507,7 +479,6 @@ export async function getDashboardSnapshot(): Promise<DashboardSnapshot> {
       recentIssuances,
       aging,
       conditions,
-      recommendationCount,
     }
   })
 }

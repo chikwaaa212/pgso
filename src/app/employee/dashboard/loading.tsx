@@ -16,12 +16,6 @@ function Bar({ className }: { className: string }) {
 export default function EmployeeDashboardLoading() {
   return (
     <section className={styles.page} aria-busy="true" aria-label="Loading dashboard">
-      <nav className={styles.crumb} aria-hidden="true">
-        <span>Employee</span>
-        <span>/</span>
-        <span data-current="true">Dashboard</span>
-      </nav>
-
       <div className={styles.hero} aria-hidden="true">
         <div className={styles.heroMain}>
           <div className={styles.heroMeta}>

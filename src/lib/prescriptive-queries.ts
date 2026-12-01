@@ -204,36 +204,92 @@ function consumptionRecommendations(
     .filter((s) => s.qtyBase > 0 || s.qtyHigh > 0)
     .map((s) => {
       const unit = s.unit ?? 'unit'
+      const n = (value: number) => value.toLocaleString('en-PH')
+      const round2 = (value: number) => Math.round(value * 100) / 100
+
+      const windowYears = Math.max(1, s.years.length)
+      const average = round2(s.total / windowYears)
+      const usableYears = s.years.filter((y) => y.quantity > 0)
+      const firstYear = usableYears[0]
+      const lastYear = usableYears[usableYears.length - 1]
+      const delta = firstYear && lastYear ? lastYear.quantity - firstYear.quantity : 0
+      const trend =
+        usableYears.length < 2 || !firstYear || !lastYear
+          ? ''
+          : delta === 0
+            ? `Usage has been steady since FY ${firstYear.year}.`
+            : delta > 0
+              ? `Usage rose by ${n(Math.abs(delta))} ${unit} between FY ${firstYear.year} and FY ${lastYear.year}.`
+              : `Usage fell by ${n(Math.abs(delta))} ${unit} between FY ${firstYear.year} and FY ${lastYear.year}.`
+
       const confidenceLabel =
         s.confidence === 'high'
-          ? 'High confidence (3 usable years)'
+          ? 'High confidence — 3 usable fiscal years'
           : s.confidence === 'medium'
-            ? 'Medium confidence (2 usable years)'
-            : 'Low confidence (1 usable year)'
+            ? 'Medium confidence — 2 usable fiscal years'
+            : 'Low confidence — 1 usable fiscal year'
+      const confidenceNote =
+        s.confidence === 'high'
+          ? 'Three full years of issuance history back this figure.'
+          : s.confidence === 'medium'
+            ? 'Two usable years were available, so confirm the final quantity with the end-user.'
+            : 'Only one usable year was available — treat this as a starting point and confirm with the end-user.'
+
+      const yearBreakdown = usableYears
+        .map((y) => `${n(y.quantity)} ${unit} in FY ${y.year}`)
+        .join(', ')
+      const onHandText =
+        s.onHand > 0
+          ? `${n(s.onHand)} ${unit} is already on hand, which offsets part of the need.`
+          : 'No matching stock is currently on hand.'
+
+      const reason =
+        `${s.description} was issued ${n(s.total)} ${unit} over ${windowYears} fiscal ` +
+        `year${windowYears === 1 ? '' : 's'}` +
+        (yearBreakdown ? ` (${yearBreakdown})` : '') +
+        `, an average of about ${n(average)} ${unit} per year. ${trend ? `${trend} ` : ''}` +
+        `${onHandText} The suggested annual purchase is ${n(s.qtyBase)} ${unit}, ` +
+        `within a buying range of ${n(s.qtyLow)}–${n(s.qtyHigh)} ${unit}.`
+
+      const action =
+        `Enter ${n(s.qtyBase)} ${unit} of "${s.description}" in the PPMP for the coming ` +
+        `fiscal year. Use ${n(s.qtyLow)} ${unit} as the minimum and ${n(s.qtyHigh)} ${unit} ` +
+        `as the maximum if the final requirement shifts. ${confidenceNote}`
+
+      const references = s.evidence.find((item) => item.label === 'References')
+      const evidence = [
+        ...s.years.map((y) => ({
+          label: `FY ${y.year}`,
+          value: `${n(y.quantity)} ${unit} issued across ${y.documents} document${y.documents === 1 ? '' : 's'}`,
+        })),
+        {
+          label: 'Total in window',
+          value: `${n(s.total)} ${unit} over ${windowYears} fiscal year${windowYears === 1 ? '' : 's'}`,
+        },
+        { label: 'Average per year', value: `${n(average)} ${unit}` },
+        { label: 'Usable years', value: `${s.usableYears} of ${windowYears}` },
+        { label: 'Stock on hand', value: `${n(s.onHand)} ${unit}` },
+        {
+          label: 'Suggested purchase',
+          value: `${n(s.qtyBase)} ${unit} (range ${n(s.qtyLow)}–${n(s.qtyHigh)} ${unit})`,
+        },
+        { label: 'Confidence', value: confidenceLabel },
+        ...(references ? [references] : []),
+      ]
+
       return {
         id: `consumption:${s.itemKey}`,
         group: 'consumption' as const,
         rule: 'CONSUMPTION_HISTORY',
-        title: `Suggested annual quantity — ${s.description}`,
-        subject: s.description,
+        title: `Buy about ${n(s.qtyBase)} ${unit} of ${s.description} next fiscal year`,
+        subject:
+          `${confidenceLabel} · roughly ${n(average)} ${unit}/year used · ` +
+          `${n(s.onHand)} ${unit} on hand`,
         priority: s.confidence === 'low' ? 'low' : 'medium',
-        reason:
-          `${s.total.toLocaleString('en-PH')} ${unit} issued across ${s.years.length} fiscal year(s), ` +
-          `averaging ${(s.total / Math.max(1, s.years.length)).toLocaleString('en-PH')} ${unit}/year. ` +
-          `After ${s.onHand.toLocaleString('en-PH')} ${unit} on hand, the suggested annual purchase is ` +
-          `${s.qtyBase.toLocaleString('en-PH')} ${unit} (range ${s.qtyLow.toLocaleString('en-PH')}–${s.qtyHigh.toLocaleString('en-PH')}).`,
-        action:
-          'Open PPMP planning and use the consumption method, or compare this suggestion with the draft quantity. Confirm with the end-user before submission.',
-        href: `${portalBase(portal)}/ppmp/planning`,
-        evidence: [
-          ...s.evidence,
-          { label: 'On hand', value: `${s.onHand.toLocaleString('en-PH')} ${unit}` },
-          {
-            label: 'Suggested annual qty',
-            value: `${s.qtyBase.toLocaleString('en-PH')} ${unit} (${s.qtyLow.toLocaleString('en-PH')}–${s.qtyHigh.toLocaleString('en-PH')})`,
-          },
-          { label: 'Confidence', value: confidenceLabel },
-        ],
+        reason,
+        action,
+        href: `${portalBase(portal)}/ppmp`,
+        evidence,
       }
     })
 }
@@ -289,6 +345,7 @@ export async function getPrescriptiveOverview(
               select: {
                 id: true,
                 property_number: true,
+                qr_code: true,
                 description: true,
                 category: true,
                 account_code: true,
@@ -318,6 +375,7 @@ export async function getPrescriptiveOverview(
                 reorder_threshold: true,
                 category: true,
                 account_code: true,
+                delivery_kind: true,
               },
             })
             .catch(() => []),
@@ -479,6 +537,7 @@ export async function getPrescriptiveOverview(
       const assets: PrescriptiveAsset[] = scopedAssetRows.map((a) => ({
         id: a.id,
         propertyNumber: a.property_number,
+        qrCode: a.qr_code,
         description: a.description,
         category: a.category,
         accountCode: a.account_code,
@@ -527,6 +586,7 @@ export async function getPrescriptiveOverview(
         reorderThreshold: i.reorder_threshold,
         category: i.category,
         accountCode: i.account_code,
+        deliveryKind: i.delivery_kind,
       }))
       const consumptionByKey = new Map(
         consumption.suggestions.map((s) => [s.itemKey, s])
@@ -588,7 +648,7 @@ export async function getPrescriptiveOverview(
         group(
           'dispose',
           'Disposal review',
-          'Unserviceable assets ready for condemnation, and retired assets missing disposal paperwork. Advisory only — no status is changed.',
+          'Unserviceable assets ready for condemnation, and disposed assets missing disposal paperwork. Advisory only — no status is changed.',
           `${base}/assets`,
           disposalRows,
           maxRows
@@ -613,7 +673,7 @@ export async function getPrescriptiveOverview(
           'consumption',
           'PPMP quantity signals',
           'Annual purchase quantities suggested by actual issuance history over the last three fiscal years.',
-          `${base}/ppmp/planning`,
+          `${base}/ppmp`,
           consumptionRows,
           maxRows,
           `${consumption.totalLines.toLocaleString('en-PH')} issuance line(s) inspected · ${consumption.matchedLines.toLocaleString('en-PH')} matched · ${consumption.unmatchedLines.toLocaleString('en-PH')} unmatched or outside the window.`

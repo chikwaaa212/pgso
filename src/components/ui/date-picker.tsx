@@ -44,7 +44,7 @@ export function DatePicker({ id, value, onChange, placeholder, hasError, disable
           id={id}
           disabled={disabled}
           className={cn(
-            "w-full justify-between rounded-md font-normal",
+            "h-9 w-full justify-between rounded-md px-3 text-sm font-normal",
             !value && "text-muted-foreground",
             hasError && "border-red-500",
             className

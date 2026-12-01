@@ -310,8 +310,8 @@ export async function getAnalytics(): Promise<Analytics | null> {
             : `${share}% of ${total} assets are “${top.name}”. ${
                 top.name === 'in use'
                   ? 'High utilization — watch for replacement needs.'
-                  : top.name === 'retired'
-                    ? 'Consider disposal or replacement planning for retired units.'
+                  : top.name === 'disposed' || top.name === 'retired'
+                    ? 'Consider disposal or replacement planning for disposed units.'
                     : 'Check whether maintenance capacity is keeping up.'
               }`
       ),
@@ -358,7 +358,7 @@ export async function getAnalytics(): Promise<Analytics | null> {
         const parts = [
           `${available} available`,
           `${inUse} assigned / in use`,
-          `${unavailable} unavailable (out of stock, maintenance, retired)`,
+          `${unavailable} unavailable (out of stock, maintenance, disposed)`,
         ]
         return `${availabilityReport.availablePct}% of ${total} registry item${total === 1 ? '' : 's'} (${totalUnits} unit${totalUnits === 1 ? '' : 's'}) ${total === 1 ? 'is' : 'are'} issuable — ${parts.join(', ')}. Restock the out-of-stock lines first; assigned units stay with their custodians until turned over.`
       })(),

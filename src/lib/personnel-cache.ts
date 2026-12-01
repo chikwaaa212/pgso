@@ -2,6 +2,7 @@ import 'server-only'
 
 import { getRedis } from '@/lib/redis'
 import { getPersonnelScope } from '@/lib/personnel-scope'
+import { isTransientDbError } from '@/lib/db-errors'
 import type { Redis } from '@upstash/redis'
 
 const PREFIX = 'pgso'
@@ -220,28 +221,6 @@ export async function withCache<T>(
   return holder.promise
 }
 
-/** Prisma codes that mean "try again" rather than "bad query". */
-const TRANSIENT_DB_CODES = new Set([
-  'P1001', // can't reach database server
-  'P1017', // server has closed the connection
-  'P2024', // timed out fetching a pooled connection
-  'P2036', // external connector error
-])
-
-function isTransientDbError(e: unknown): boolean {
-  const code = (e as { code?: string } | null)?.code
-  if (code && TRANSIENT_DB_CODES.has(code)) return true
-  const msg = String((e as Error | null)?.message ?? '').toLowerCase()
-  return (
-    msg.includes("can't reach database") ||
-    msg.includes('timed out') ||
-    msg.includes('connection closed') ||
-    msg.includes('econnreset') ||
-    msg.includes('etimedout') ||
-    msg.includes('econnrefused')
-  )
-}
-
 /** Re-runs read fetchers on transient connection errors (3 attempts). */
 async function withDbRetry<T>(
   fn: () => Promise<T>,
@@ -307,7 +286,7 @@ export async function bustCachePrefixes(
   return bustInFlight
 }
 
-/** Convenience: bust everything under personnel + shared pools. */
+/** Convenience: bust everything under personnel + shared pools + employee views. */
 export async function bustPersonnelCache(): Promise<void> {
   await bustCachePrefixes([
     'personnel:',
@@ -316,6 +295,9 @@ export async function bustPersonnelCache(): Promise<void> {
     'catalog:',
     'inventory:',
     'assets:',
+    // Employee Assigned / Documents / Requests snapshots change whenever a
+    // request is approved, an inspection stocks, or an issuance is recorded.
+    'employee:',
   ])
 }
 
@@ -370,12 +352,12 @@ export async function bustPersonnelScopes(
     dashboard: ['personnel:dashboard', 'personnel:ops-stats', 'personnel:monthly'],
     deliveries: ['personnel:deliveries', 'personnel:delivery-', 'personnel:reports', 'super-admin:deliveries-page'],
     inspections: ['personnel:inspection', 'personnel:iar-', 'personnel:monthly', 'personnel:reports', 'super-admin:inspections-page'],
-    inventory: ['inventory:', 'personnel:inventory', 'personnel:low-stock', 'personnel:request-form-options', 'personnel:recommendations', 'personnel:consumption'],
+    inventory: ['inventory:', 'personnel:inventory', 'personnel:low-stock', 'personnel:issuance-form-options', 'personnel:request-form-options', 'personnel:recommendations', 'personnel:consumption'],
     assets: ['assets:', 'personnel:asset', 'personnel:unified', 'personnel:request-form-options', 'personnel:reports', 'personnel:recommendations'],
     documents: ['personnel:delivery-documents', 'personnel:iar-reports', 'personnel:viewed-doc'],
     issuances: ['personnel:issuance', 'personnel:issuance-form-options', 'personnel:request-form-options', 'personnel:public-issues', 'personnel:reports', 'super-admin:issuances-page', 'personnel:recommendations', 'personnel:consumption', 'inventory:', 'personnel:inventory', 'personnel:low-stock'],
     requests: ['personnel:request', 'personnel:reports', 'super-admin:requests-page', 'personnel:recommendations'],
-    repairs: ['personnel:repair', 'personnel:reports', 'personnel:recommendations'],
+    repairs: ['personnel:repair', 'personnel:unified', 'personnel:asset', 'personnel:reports', 'personnel:recommendations'],
     recommendations: ['personnel:recommendations', 'personnel:consumption'],
     issues: ['personnel:public-issues', 'personnel:completed-request'],
     logs: ['personnel:my-logs', 'personnel:logs'],

@@ -1,12 +1,33 @@
 import ExcelJS from "exceljs";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 
 /**
- * Shared Appendix 59 ICS workbook builder.
- * Layout mirrors public/ICS FORM.xls and the web ICS sheet
- * (src/app/personnel/documents/ics-report.tsx).
+ * Official ICS (Inventory Custodian Slip) workbook builder.
  *
- * 7 columns: A Quantity · B Unit · C Unit Cost · D Total Cost ·
- * E Description · F Inventory Item No. · G Est. Useful Life.
+ * The printable sheet is the client's own ICS template — seal, merged cells,
+ * borders, fonts, hidden approval rows, paper size and layout all come from
+ * `public/templates/ICS.xlsx`. We only write values into the existing cells,
+ * so the PDF/XLSX preview matches the spreadsheet exactly (the same approach
+ * as the PAR workbook).
+ *
+ * Template map (worksheet "ICS"):
+ *   A7  LGU                     G8  "ICS No :" label / value
+ *   A8  Fund
+ *   rows 10-11  table header (A..H)
+ *   rows 12-14  item lines (rows 13-14 ship hidden, unhidden when used)
+ *   row 15      "Nothing follows" + TOTAL formula
+ *   C23 supplier / C24 invoice / E24 date
+ *   C25 PO / E25 date
+ *   C26 PR / E26 date
+ *   C27 account code
+ *   A28 Received by: / D28 Issued by:
+ *   A31 received-by name / D31 issued-by name
+ *   A34 received-by position / D34 issued-by position
+ *   A37 received-by date / D37 issued-by date
+ *
+ * When an issuance has more than three lines the footer block (rows 15-45)
+ * is shifted down and the extra item rows copy the template's row style.
  */
 
 export interface IcsExcelItem {
@@ -16,259 +37,444 @@ export interface IcsExcelItem {
   totalCost: string | number;
   description: string;
   inventoryItemNo: string;
+  /** Printed in column E. */
+  dateAcquired?: string;
   estUsefulLife: string;
 }
 
 export interface IcsExcelInput {
+  /** A7 — the LGU line. Defaults to the province when omitted. */
   entity: string;
   fundCluster: string;
   icsNo: string;
+  /** Kept for callers that still pass it; the reference form has no header date. */
+  docDate?: string;
   items: IcsExcelItem[];
+  /** Supplier block. */
+  supplier?: string;
+  invoiceNo?: string;
+  invoiceDate?: string;
+  poNo?: string;
+  poDate?: string;
+  prNo?: string;
+  prDate?: string;
+  accountCode?: string;
+  /** "NOTE" line below the table. */
+  purpose?: string;
+  /** Approving governor; the template keeps its printed default when omitted. */
+  governor?: string;
+  /** Custodian side — the "Issued by:" block. */
   receivedFromName: string;
   receivedFromPosition: string;
   receivedFromDate: string;
+  /** End-user side — the "Received by:" block. */
   receivedByName: string;
   receivedByPosition: string;
   receivedByDate: string;
 }
 
-export const ICS_ITEM_ROWS = 12;
+export const ICS_ITEM_ROWS = 3;
 
-const THIN = { style: "thin" as const, color: { argb: "FF000000" } };
-const GRID = { top: THIN, left: THIN, bottom: THIN, right: THIN };
+const TEMPLATE_PATH = path.join(process.cwd(), "public", "templates", "ICS.xlsx");
+const FIRST_ITEM_ROW = 12;
+const TEMPLATE_ITEM_ROWS = 3;
+const FOOTER_START = 15;
+const FOOTER_END = 45;
+const LAST_COL = 8;
+const LAST_COL_LETTER = "H";
 
-const LABEL_FONT: Partial<ExcelJS.Font> = { name: "Arial", size: 11 };
-const VALUE_FONT: Partial<ExcelJS.Font> = {
-  name: "Arial",
-  size: 11,
-  bold: true,
-};
+let templatePromise: Promise<Buffer> | null = null;
 
-export function buildIcsWorkbook(input: IcsExcelInput): ExcelJS.Workbook {
-  const wb = new ExcelJS.Workbook();
-  wb.creator = "PGSO";
-  wb.title = "Inventory Custodian Slip (Appendix 59)";
-
-  const ws = wb.addWorksheet("ICS", {
-    pageSetup: {
-      paperSize: 1 as ExcelJS.PaperSize, // Letter (matches ICS FORM.xls)
-      orientation: "portrait",
-      fitToPage: true,
-      fitToWidth: 1,
-      fitToHeight: 1,
-      horizontalCentered: true,
-    },
-  });
-  ws.pageSetup.margins = {
-    left: 0.4,
-    right: 0.4,
-    top: 0.4,
-    bottom: 0.4,
-    header: 0.2,
-    footer: 0.2,
-  };
-  ws.pageSetup.printArea = "A1:G30";
-  ws.columns = [
-    { width: 12 }, // A Quantity
-    { width: 12 }, // B Unit
-    { width: 14 }, // C Unit Cost
-    { width: 16 }, // D Total Cost
-    { width: 34 }, // E Description
-    { width: 20 }, // F Inventory Item No.
-    { width: 18 }, // G Est. Useful Life
-  ];
-
-  // ── Appendix + title ──
-  ws.mergeCells("A1:G1");
-  const app = ws.getCell("A1");
-  app.value = "Appendix 59";
-  app.font = { name: "Arial", size: 11, italic: true };
-  app.alignment = { horizontal: "right", vertical: "middle" };
-
-  ws.mergeCells("A2:G2");
-  const title = ws.getCell("A2");
-  title.value = "INVENTORY CUSTODIAN SLIP";
-  title.font = { name: "Arial", size: 14, bold: true };
-  title.alignment = { horizontal: "center", vertical: "middle" };
-  ws.getRow(2).height = 24;
-
-  // ── Header rows (mirrors ICS FORM.xls rows 6-7) ──
-  ws.mergeCells("A3:G3");
-  const e = ws.getCell("A3");
-  e.value = `Entity Name : ${input.entity}`;
-  e.font = LABEL_FONT;
-  e.alignment = { vertical: "middle", wrapText: true };
-
-  ws.mergeCells("A4:E4");
-  const f = ws.getCell("A4");
-  f.value = `Fund Cluster : ${input.fundCluster}`;
-  f.font = LABEL_FONT;
-  f.alignment = { vertical: "middle", wrapText: true };
-  ws.mergeCells("F4:G4");
-  const n = ws.getCell("F4");
-  n.value = `ICS No. : ${input.icsNo}`;
-  n.font = LABEL_FONT;
-  n.alignment = { vertical: "middle", wrapText: true };
-  ws.getRow(3).height = 20;
-  ws.getRow(4).height = 20;
-
-  // ── Items header (two rows: Amount spans Unit/Total Cost) ──
-  const top: Array<[string, string]> = [
-    ["A5", "Quantity"],
-    ["B5", "Unit"],
-    ["C5", "Amount"],
-    ["E5", "Description"],
-    ["F5", "Inventory Item No."],
-    ["G5", "Estimated Useful Life"],
-  ];
-  ws.mergeCells("C5:D5");
-  for (const [addr, text] of top) {
-    const c = ws.getCell(addr);
-    c.value = text;
-    c.font = { name: "Arial", size: 11, bold: true, italic: true };
-    c.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
-    c.border = GRID;
-  }
-  ws.getCell("D5").border = GRID;
-  ws.getCell("A5").border = GRID;
-  ws.getCell("B5").border = GRID;
-  ws.getCell("E5").border = GRID;
-  ws.getCell("F5").border = GRID;
-  ws.getCell("G5").border = GRID;
-  ws.getRow(5).height = 22;
-
-  for (const [addr, text] of [
-    ["A6", ""],
-    ["B6", ""],
-    ["C6", "Unit Cost"],
-    ["D6", "Total Cost"],
-    ["E6", ""],
-    ["F6", ""],
-    ["G6", ""],
-  ] as Array<[string, string]>) {
-    const c = ws.getCell(addr);
-    c.value = text;
-    c.font = { name: "Arial", size: 11, bold: true, italic: true };
-    c.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
-    c.border = GRID;
-  }
-  ws.getRow(6).height = 22;
-
-  // ── Item rows (pad for the ruled handwriting look) ──
-  for (let i = 0; i < ICS_ITEM_ROWS; i++) {
-    const r = 7 + i;
-    const item = input.items[i];
-    const vals: Array<string | number> = item
-      ? [
-          item.quantity,
-          item.unit,
-          item.unitCost,
-          item.totalCost,
-          item.description,
-          item.inventoryItemNo,
-          item.estUsefulLife,
-        ]
-      : ["", "", "", "", "", "", ""];
-    const aligns = [
-      "center",
-      "center",
-      "right",
-      "right",
-      "left",
-      "center",
-      "center",
-    ] as const;
-    ["A", "B", "C", "D", "E", "F", "G"].forEach((col, j) => {
-      const c = ws.getCell(`${col}${r}`);
-      c.value = vals[j];
-      c.font = LABEL_FONT;
-      c.alignment = {
-        horizontal: aligns[j],
-        vertical: "middle",
-        wrapText: true,
-      };
-      c.border = GRID;
+function loadTemplate(): Promise<Buffer> {
+  if (!templatePromise) {
+    templatePromise = readFile(TEMPLATE_PATH).catch((e) => {
+      // Do not cache a rejected promise — the next request may succeed.
+      templatePromise = null;
+      throw e;
     });
-    ws.getRow(r).height = 20;
   }
+  return templatePromise;
+}
 
-  const foot = 7 + ICS_ITEM_ROWS; // 19
-  // ── Received from / Received by titles ──
-  ws.mergeCells(`A${foot}:C${foot}`);
-  ws.mergeCells(`D${foot}:G${foot}`);
-  for (const [addr, text] of [
-    [`A${foot}`, "Received from:"],
-    [`D${foot}`, "Received by:"],
-  ]) {
-    const c = ws.getCell(addr);
-    c.value = text;
-    c.font = { name: "Arial", size: 11, bold: true };
-    c.alignment = { vertical: "middle", wrapText: true };
-    c.border = GRID;
-  }
-  for (const addr of [`B${foot}`, `C${foot}`, `E${foot}`, `F${foot}`, `G${foot}`]) {
-    ws.getCell(addr).border = GRID;
-  }
-  ws.getRow(foot).height = 20;
+function val(v: string | null | undefined): string {
+  return v?.trim() ? v.trim() : "";
+}
 
-  // ── Signature names ──
-  ws.mergeCells(`A${foot + 1}:C${foot + 1}`);
-  const rf = ws.getCell(`A${foot + 1}`);
-  rf.value = input.receivedFromName;
-  rf.font = VALUE_FONT;
-  rf.alignment = { horizontal: "center", vertical: "middle" };
-  rf.border = GRID;
-  ws.mergeCells(`D${foot + 1}:G${foot + 1}`);
-  const rb = ws.getCell(`D${foot + 1}`);
-  rb.value = input.receivedByName;
-  rb.font = VALUE_FONT;
-  rb.alignment = { horizontal: "center", vertical: "middle" };
-  rb.border = GRID;
-  for (const addr of [
-    `B${foot + 1}`,
-    `C${foot + 1}`,
-    `E${foot + 1}`,
-    `F${foot + 1}`,
-    `G${foot + 1}`,
-  ]) {
-    ws.getCell(addr).border = GRID;
-  }
-  ws.getRow(foot + 1).height = 20;
+function money(v: string | number | null | undefined): number | string {
+  if (v === null || v === undefined || v === "") return "";
+  const n = Number(v);
+  return Number.isFinite(n) ? n : String(v);
+}
 
-  // ── Captions + position/date ──
-  const meta: Array<[string, string, number]> = [
-    [`A${foot + 2}:C${foot + 2}`, "Signature Over Printed Name", 16],
-    [`D${foot + 2}:G${foot + 2}`, "Signature Over Printed Name", 16],
-    [`A${foot + 3}:C${foot + 3}`, `Position/Office : ${input.receivedFromPosition}`, 20],
-    [`D${foot + 3}:G${foot + 3}`, `Position/Office : ${input.receivedByPosition}`, 20],
-    [`A${foot + 4}:C${foot + 4}`, `Date : ${input.receivedFromDate}`, 20],
-    [`D${foot + 4}:G${foot + 4}`, `Date : ${input.receivedByDate}`, 20],
-  ];
-  meta.forEach(([range, text, h]) => {
-    const addr = range.split(":")[0];
-    ws.mergeCells(range);
-    const c = ws.getCell(addr);
-    c.value = text;
-    c.font = LABEL_FONT;
-    c.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
-    const rowNo = Number(addr.replace(/[^0-9]/g, ""));
-    ws.getRow(rowNo).height = h;
+function rowOf(ref: string): number {
+  const m = ref.match(/^[A-Z]+(\d+)(?::[A-Z]+\d+)?$/);
+  return m ? Number(m[1]) : Number.NaN;
+}
+
+function shiftRef(ref: string, delta: number): string {
+  return ref.replace(/([A-Z]+)(\d+)/g, (_, col: string, row: string) => {
+    return `${col}${Number(row) + delta}`;
   });
+}
+
+function colNumber(col: string): number {
+  let n = 0;
+  for (const ch of col) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n;
+}
+
+/** Parse "A31" / "D31:H31" into 1-based row/column bounds. */
+function parseRange(ref: string): {
+  r1: number;
+  c1: number;
+  r2: number;
+  c2: number;
+} {
+  const [start, end = start] = ref.split(":");
+  const a = start.match(/^([A-Z]+)(\d+)$/);
+  const b = end.match(/^([A-Z]+)(\d+)$/);
+  if (!a || !b) return { r1: Number.NaN, c1: Number.NaN, r2: Number.NaN, c2: Number.NaN };
+  return {
+    r1: Number(a[2]),
+    c1: colNumber(a[1]),
+    r2: Number(b[2]),
+    c2: colNumber(b[1]),
+  };
+}
+
+interface CellSnap {
+  value: ExcelJS.CellValue;
+  style: Partial<ExcelJS.Style>;
+  height: number | undefined;
+  hidden: boolean;
+}
+
+/**
+ * Move rows 15-45 down by `delta` rows, keeping values, styles, row heights,
+ * hidden flags and merged ranges. Image anchors live above this block and are
+ * not affected.
+ */
+function shiftFooter(ws: ExcelJS.Worksheet, delta: number) {
+  if (delta <= 0) return;
+
+  const merges = (ws.model.merges ?? []).filter(
+    (ref) => rowOf(ref) >= FOOTER_START
+  );
+  const snaps: CellSnap[] = [];
+  for (let r = FOOTER_START; r <= FOOTER_END; r++) {
+    const row = ws.getRow(r);
+    const height = row.height;
+    const hidden = Boolean(row.hidden);
+    for (let c = 1; c <= LAST_COL; c++) {
+      const cell = row.getCell(c);
+      snaps.push({
+        value: cell.value ?? null,
+        style: JSON.parse(JSON.stringify(cell.style ?? {})) as Partial<ExcelJS.Style>,
+        height,
+        hidden,
+      });
+    }
+  }
+
+  for (const ref of merges) ws.unMergeCells(ref);
+
+  // Clear the old block so no stray borders remain behind the new one.
+  for (let r = FOOTER_START; r <= FOOTER_END; r++) {
+    const row = ws.getRow(r);
+    row.hidden = false;
+    for (let c = 1; c <= LAST_COL; c++) {
+      const cell = row.getCell(c);
+      cell.value = null;
+      cell.style = {};
+    }
+  }
+
+  let i = 0;
+  for (let r = FOOTER_START; r <= FOOTER_END; r++) {
+    const targetRow = ws.getRow(r + delta);
+    for (let c = 1; c <= LAST_COL; c++) {
+      const snap = snaps[i++];
+      const cell = targetRow.getCell(c);
+      cell.value = snap.value;
+      cell.style = snap.style;
+    }
+    const last = snaps[i - 1];
+    if (last?.height !== undefined) targetRow.height = last.height;
+    targetRow.hidden = last?.hidden ?? false;
+  }
+
+  for (const ref of merges) ws.mergeCells(shiftRef(ref, delta));
+
+  // ExcelJS drops the borders of a merged range's non-master cells when the
+  // range is rebuilt, which broke the signature block's centre divider and the
+  // form's right edge whenever the footer was shifted down for extra items.
+  // Re-apply the original outer edges to the (shifted) master cell: the range
+  // renders from the master, so it must carry its own left/right/top/bottom.
+  const snapAt = (r: number, c: number): CellSnap | undefined =>
+    snaps[(r - FOOTER_START) * LAST_COL + (c - 1)];
+  for (const ref of merges) {
+    const { r1, c1, r2, c2 } = parseRange(ref);
+    if (!Number.isFinite(r1)) continue;
+    const master = ws.getCell(shiftRef(ref.split(":")[0], delta));
+    const border = { ...master.border };
+    const left = snapAt(r1, c1)?.style.border?.left;
+    const right = snapAt(r2, c2)?.style.border?.right ?? snapAt(r1, c2)?.style.border?.right;
+    const top = snapAt(r1, c1)?.style.border?.top;
+    const bottom = snapAt(r2, c1)?.style.border?.bottom;
+    if (left) border.left = left;
+    if (right) border.right = right;
+    if (top) border.top = top;
+    if (bottom) border.bottom = bottom;
+    master.border = border;
+  }
+}
+
+/** Copy one template item row's style and height to a new row. */
+function copyItemRowStyle(ws: ExcelJS.Worksheet, fromRow: number, toRow: number) {
+  const source = ws.getRow(fromRow);
+  const target = ws.getRow(toRow);
+  for (let c = 1; c <= LAST_COL; c++) {
+    const cell = source.getCell(c);
+    target.getCell(c).style = JSON.parse(
+      JSON.stringify(cell.style ?? {})
+    ) as Partial<ExcelJS.Style>;
+  }
+  target.height = source.height;
+  target.hidden = false;
+}
+
+/**
+ * Keep operator-entered text inside its own column instead of letting a long
+ * supplier or reference number spill across the neighbouring cells.
+ */
+function fitText(ws: ExcelJS.Worksheet, address: string) {
+  const cell = ws.getCell(address);
+  if (cell.value === null || cell.value === undefined || cell.value === "") {
+    return;
+  }
+  cell.alignment = { ...cell.alignment, shrinkToFit: true, wrapText: false };
+}
+
+function putCell(ws: ExcelJS.Worksheet, address: string, value: string | number) {
+  if (value === null || value === undefined || value === "") return;
+  ws.getCell(address).value = value;
+}
+
+function putMoney(ws: ExcelJS.Worksheet, address: string, value: number | string) {
+  if (value === "") return;
+  const cell = ws.getCell(address);
+  cell.value = value;
+  cell.numFmt = "#,##0.00";
+}
+
+function wrappedLines(value: string, perLine: number): number {
+  if (!value) return 1;
+  return value.split(/\r?\n/).reduce((total, part) => {
+    return total + Math.max(1, Math.ceil(part.length / perLine));
+  }, 0);
+}
+
+export async function buildIcsWorkbook(
+  input: IcsExcelInput
+): Promise<ExcelJS.Workbook> {
+  const wb = new ExcelJS.Workbook();
+  const template = await loadTemplate();
+  await wb.xlsx.load(template as never);
+  const ws = wb.getWorksheet("ICS") ?? wb.worksheets[0];
+  if (!ws) throw new Error("ICS template is missing its worksheet.");
+
+  const items = input.items.filter(Boolean);
+  const extraRows = Math.max(0, items.length - TEMPLATE_ITEM_ROWS);
+
+  // Make room for issuances with more than three lines before writing any
+  // values, so the item rows and the footer never overlap.
+  if (extraRows > 0) shiftFooter(ws, extraRows);
+
+  // ── Header ────────────────────────────────────────────────────────────
+  const lgu = val(input.entity) || "Province of Davao Oriental";
+  putCell(ws, "A7", `LGU:  ${lgu}`);
+  if (val(input.fundCluster)) {
+    putCell(ws, "A8", `Fund : ${val(input.fundCluster)}`);
+  }
+  if (val(input.icsNo)) {
+    putCell(ws, "G8", `ICS No : ${val(input.icsNo)}`);
+  }
+  fitText(ws, "G8");
+
+  // ── Item lines ────────────────────────────────────────────────────────
+  const totalRows = Math.max(TEMPLATE_ITEM_ROWS, items.length);
+  let grandTotal = 0;
+  for (let i = 0; i < totalRows; i++) {
+    const r = FIRST_ITEM_ROW + i;
+    if (i >= TEMPLATE_ITEM_ROWS) copyItemRowStyle(ws, FIRST_ITEM_ROW, r);
+    // Rows 13-14 ship hidden in the template; reveal them when they carry a
+    // line so multi-item documents print every row.
+    ws.getRow(r).hidden = false;
+
+    const item = items[i];
+    if (!item) {
+      for (let c = 1; c <= LAST_COL; c++) {
+        ws.getRow(r).getCell(c).value = null;
+      }
+      ws.getRow(r).height = ws.getRow(FIRST_ITEM_ROW).height ?? 32.25;
+      continue;
+    }
+
+    putCell(ws, `A${r}`, item.quantity);
+    putCell(ws, `B${r}`, val(item.unit));
+    putCell(ws, `C${r}`, val(item.description));
+    putCell(ws, `D${r}`, val(item.inventoryItemNo));
+    putCell(ws, `E${r}`, val(item.dateAcquired));
+    putMoney(ws, `F${r}`, money(item.unitCost));
+    putMoney(ws, `G${r}`, money(item.totalCost));
+    putCell(ws, `H${r}`, val(item.estUsefulLife));
+
+    const qty = Number(item.quantity);
+    const unitCost = Number(item.unitCost);
+    if (Number.isFinite(qty) && Number.isFinite(unitCost)) {
+      ws.getCell(`G${r}`).value = {
+        formula: `SUM(F${r}*A${r})`,
+        result: qty * unitCost,
+      };
+    }
+    grandTotal += Number(item.totalCost) || qty * (unitCost || 0) || 0;
+
+    // Long descriptions wrap inside column C; grow the ruled row just enough
+    // that every wrapped line stays inside it.
+    const lines = wrappedLines(val(item.description), 38);
+    ws.getRow(r).height = Math.max(32.25, lines * 13 + 6);
+  }
+
+  // ── TOTAL row ─────────────────────────────────────────────────────────
+  const footer = FOOTER_START + extraRows;
+  const totalCell = ws.getCell(`G${footer}`);
+  if (items.length > 0) {
+    totalCell.value = {
+      formula: `SUM(G${FIRST_ITEM_ROW}:G${footer - 1})`,
+      result: grandTotal,
+    };
+    totalCell.numFmt = "#,##0.00";
+  } else {
+    totalCell.value = null;
+  }
+
+  // Every footer cell below the item table moves with the footer.
+  const at = (address: string) =>
+    extraRows === 0 ? address : shiftRef(address, extraRows);
+
+  // ── NOTE line ─────────────────────────────────────────────────────────
+  ws.getCell(at("C16")).value = val(input.purpose) || null;
+
+  // The template keeps the approving authority hidden on the printed sheet.
+  if (val(input.governor)) {
+    const governorCell = ws.getCell(at("D19"));
+    governorCell.value = val(input.governor);
+  }
+
+  // ── Supplier block ────────────────────────────────────────────────────
+  // Client preference: the supplier / invoice / PO / PR / account-code block
+  // reads as one continuous label → value row. The supplied sheet keeps a
+  // vertical divider between the label and the value (and only merges A:B on
+  // the PR# / ACCOUNT CODE rows), which looks like a stray rule cutting the
+  // labels. Join A:B on every label row and drop the label/value divider.
+  for (const row of [23, 24, 25]) {
+    const ref = `A${row + extraRows}:B${row + extraRows}`;
+    if (!(ws.model.merges ?? []).includes(ref)) ws.mergeCells(ref);
+  }
+  for (const row of [23, 24, 25, 26, 27]) {
+    const r = row + extraRows;
+    const labelEnd = ws.getCell(`B${r}`);
+    labelEnd.border = {
+      left: labelEnd.border?.left,
+      top: labelEnd.border?.top,
+      bottom: labelEnd.border?.bottom,
+    };
+    const valueStart = ws.getCell(`C${r}`);
+    valueStart.border = {
+      top: valueStart.border?.top,
+      right: valueStart.border?.right,
+      bottom: valueStart.border?.bottom,
+    };
+  }
+
+  putCell(ws, at("C23"), val(input.supplier));
+  fitText(ws, at("C23"));
+  putCell(ws, at("C24"), val(input.invoiceNo));
+  fitText(ws, at("C24"));
+  putCell(ws, at("E24"), val(input.invoiceDate));
+  fitText(ws, at("E24"));
+  putCell(ws, at("C25"), val(input.poNo));
+  fitText(ws, at("C25"));
+  putCell(ws, at("E25"), val(input.poDate));
+  fitText(ws, at("E25"));
+  putCell(ws, at("C26"), val(input.prNo));
+  fitText(ws, at("C26"));
+  putCell(ws, at("E26"), val(input.prDate));
+  fitText(ws, at("E26"));
+  putCell(ws, at("C27"), val(input.accountCode));
+  fitText(ws, at("C27"));
+
+  // ── Signatures ────────────────────────────────────────────────────────
+  // Received by (end user) sits on the left; Issued by (custodian) on the
+  // right. Names replace the ruled lines only when the record has one.
+  if (val(input.receivedByName)) {
+    putCell(ws, at("A31"), val(input.receivedByName));
+    fitText(ws, at("A31"));
+  }
+  if (val(input.receivedFromName)) {
+    putCell(ws, at("D31"), val(input.receivedFromName));
+    fitText(ws, at("D31"));
+  }
+  if (val(input.receivedByPosition)) {
+    putCell(ws, at("A34"), val(input.receivedByPosition));
+    fitText(ws, at("A34"));
+  }
+  if (val(input.receivedFromPosition)) {
+    putCell(ws, at("D34"), val(input.receivedFromPosition));
+    fitText(ws, at("D34"));
+  }
+  if (val(input.receivedByDate)) {
+    putCell(ws, at("A36"), val(input.receivedByDate));
+    fitText(ws, at("A36"));
+  }
+  if (val(input.receivedFromDate)) {
+    putCell(ws, at("D36"), val(input.receivedFromDate));
+    fitText(ws, at("D36"));
+  }
+
+  // ── Print setup ──────────────────────────────────────────────────────
+  const lastRow = FOOTER_END + extraRows;
+  ws.pageSetup.printArea = `A1:${LAST_COL_LETTER}${lastRow}`;
+  ws.pageSetup.fitToPage = true;
+  ws.pageSetup.fitToWidth = 1;
+  ws.pageSetup.fitToHeight = 1;
+  ws.pageSetup.horizontalCentered = true;
 
   return wb;
 }
 
 export async function buildIcsBuffer(input: IcsExcelInput): Promise<Buffer> {
-  const wb = buildIcsWorkbook(input);
+  const wb = await buildIcsWorkbook(input);
   const buf = await wb.xlsx.writeBuffer();
-  return Buffer.from(buf);
+  return Buffer.from(buf as ArrayBuffer);
 }
 
 export const BLANK_ICS_INPUT: IcsExcelInput = {
   entity: "",
   fundCluster: "",
   icsNo: "",
+  docDate: "",
   items: [],
+  supplier: "",
+  invoiceNo: "",
+  invoiceDate: "",
+  poNo: "",
+  poDate: "",
+  prNo: "",
+  prDate: "",
+  accountCode: "",
+  purpose: "",
+  governor: "",
   receivedFromName: "",
   receivedFromPosition: "",
   receivedFromDate: "",

@@ -1,8 +1,9 @@
 import iar from "./iar.module.css";
 
 /**
- * Mirrors the Appendix 62 IAR sheet: header grid, ruled 12-row items
- * table, inspection/acceptance blocks with signature lines — plus the
+ * Mirrors the Appendix 50 Acceptance and Inspection Report sheet: LGU/Fund
+ * bar, header grid, ruled items table with unit/total cost, purpose line and
+ * the acceptance/inspection blocks with signature lines — plus the
  * Previous AIRs history list below it.
  *
  * Lives next to the IAR page (instead of the shared receipt-skeleton)
@@ -10,16 +11,14 @@ import iar from "./iar.module.css";
  */
 
 const LEFT_FIELDS = [
-  "Entity Name :",
   "Supplier :",
   "PO No./Date :",
   "Requisitioning Office/Dept. :",
-  "Responsibility Center Code :",
+  "",
 ] as const;
 
 const RIGHT_FIELDS = [
-  "Fund Cluster :",
-  "IAR No. :",
+  "AIR No. :",
   "Date :",
   "Invoice No. :",
   "Date :",
@@ -29,14 +28,25 @@ export function IarSheetSkeleton() {
   return (
     <>
       <article className={iar.airSheet} aria-hidden="true">
-        <p className={iar.appendix}>Appendix 62</p>
-        <h1 className={iar.title}>INSPECTION AND ACCEPTANCE REPORT</h1>
+        <p className={iar.appendix}>Appendix 50</p>
+        <h1 className={iar.title}>ACCEPTANCE AND INSPECTION REPORT</h1>
+
+        <div className={iar.topBar}>
+          <p className={iar.topBarItem}>
+            <span className={iar.topBarLabel}>LGU :</span>
+            <span className="my-auto block h-3 w-full animate-pulse rounded bg-black/10" />
+          </p>
+          <p className={iar.topBarItem}>
+            <span className={iar.topBarLabel}>Fund :</span>
+            <span className="my-auto block h-3 w-full animate-pulse rounded bg-black/10" />
+          </p>
+        </div>
 
         <div className={iar.headerGrid}>
           <div className={iar.headerColLeft}>
-            {LEFT_FIELDS.map((label) => (
-              <div key={label} className={iar.field}>
-                <span className={iar.fieldLabel}>{label}</span>
+            {LEFT_FIELDS.map((label, i) => (
+              <div key={`${label}-${i}`} className={iar.field}>
+                <span className={iar.fieldLabel}>{label || "\u00a0"}</span>
                 <span className="my-auto block h-3 w-full animate-pulse rounded bg-black/10" />
               </div>
             ))}
@@ -62,10 +72,14 @@ export function IarSheetSkeleton() {
               <th className={iar.cellDesc}>Description</th>
               <th className={`${iar.cellCenter} ${iar.cellUnit}`}>Unit</th>
               <th className={`${iar.cellCenter} ${iar.cellQty}`}>Quantity</th>
+              <th className={`${iar.cellRight} ${iar.cellCost}`}>Unit Cost</th>
+              <th className={`${iar.cellRight} ${iar.cellTotal}`}>
+                Total Cost
+              </th>
             </tr>
           </thead>
           <tbody>
-            {Array.from({ length: 12 }).map((_, r) => (
+            {Array.from({ length: 10 }).map((_, r) => (
               <tr key={r}>
                 <td>
                   <span className="block h-3 w-3/4 animate-pulse rounded bg-black/10" />
@@ -82,33 +96,24 @@ export function IarSheetSkeleton() {
                 <td>
                   <span className="mx-auto block h-3 w-10 animate-pulse rounded bg-black/10" />
                 </td>
+                <td>
+                  <span className="ml-auto block h-3 w-10 animate-pulse rounded bg-black/10" />
+                </td>
+                <td>
+                  <span className="ml-auto block h-3 w-12 animate-pulse rounded bg-black/10" />
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
 
+        <div className={iar.purpose}>
+          <span className={iar.purposeLabel}>Purpose:</span>
+          <span className={iar.purposeValue}>&nbsp;</span>
+        </div>
+
         <div className={iar.bottomGrid}>
           <section className={iar.bottomLeft}>
-            <p className={iar.bottomTitle}>INSPECTION</p>
-            <div className={iar.bottomBody}>
-              <div className={iar.field}>
-                <span className={iar.fieldLabel}>Date Inspected :</span>
-                <span className="my-auto block h-3 w-full animate-pulse rounded bg-black/10" />
-              </div>
-              <div className={iar.checkRow}>
-                <span className={iar.checkbox} />
-                <span className="block h-3 w-full animate-pulse rounded bg-black/10" />
-              </div>
-              <div className={iar.sig}>
-                <span className="mx-auto block h-4 w-40 animate-pulse rounded bg-black/10" />
-                <p className={iar.sigLabel}>
-                  Inspection Officer/Inspection Committee
-                </p>
-              </div>
-            </div>
-          </section>
-
-          <section className={iar.bottomRight}>
             <p className={iar.bottomTitle}>ACCEPTANCE</p>
             <div className={iar.bottomBody}>
               <div className={iar.field}>
@@ -126,6 +131,26 @@ export function IarSheetSkeleton() {
               <div className={iar.sig}>
                 <span className="mx-auto block h-4 w-40 animate-pulse rounded bg-black/10" />
                 <p className={iar.sigLabel}>Supply and/or Property Custodian</p>
+              </div>
+            </div>
+          </section>
+
+          <section className={iar.bottomRight}>
+            <p className={iar.bottomTitle}>INSPECTION</p>
+            <div className={iar.bottomBody}>
+              <div className={iar.field}>
+                <span className={iar.fieldLabel}>Date Inspected :</span>
+                <span className="my-auto block h-3 w-full animate-pulse rounded bg-black/10" />
+              </div>
+              <div className={iar.checkRow}>
+                <span className={iar.checkbox} />
+                <span className="block h-3 w-full animate-pulse rounded bg-black/10" />
+              </div>
+              <div className={iar.sig}>
+                <span className="mx-auto block h-4 w-40 animate-pulse rounded bg-black/10" />
+                <p className={iar.sigLabel}>
+                  Inspection Officer/Inspection Committee
+                </p>
               </div>
             </div>
           </section>

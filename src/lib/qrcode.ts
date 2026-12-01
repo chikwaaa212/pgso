@@ -23,7 +23,7 @@ export function assetPageUrl(id: string): string {
 }
 
 export function stockPageUrl(id: string): string {
-  return `${appBaseUrl()}/personnel/assets/stock/${id}`;
+  return `${appBaseUrl()}/personnel/stocks/${id}`;
 }
 
 /** QR tag for one individually tracked piece (asset_units.id). */

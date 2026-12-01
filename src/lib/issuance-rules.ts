@@ -14,13 +14,47 @@
 
 export const ISSUANCE_THRESHOLD = 50_000;
 
+/** Asset accountability forms use the ₱50k rule. */
 export type AccountabilityDocType = "PAR" | "ICS";
+
+/** Accountable documents produced by an issuance (stock → RIS). */
+export type IssuanceDocType = AccountabilityDocType | "RIS";
+
+/**
+ * Pick the document for a set of issuance lines.
+ *
+ * Stock-only issuances always use a Requisition and Issue Slip (RIS); the
+ * ₱50,000 PAR/ICS threshold applies only to asset issuances. Mixed or
+ * asset-only lines keep the existing value rule.
+ */
+export function resolveIssuanceDocType(
+  kinds: ReadonlyArray<"asset" | "stock" | null | undefined>,
+  totalAmount: number | null | undefined
+): IssuanceDocType {
+  if (kinds.length > 0 && kinds.every((k) => k === "stock")) return "RIS";
+  return resolveDocType(totalAmount);
+}
 
 /** > ₱50,000 → PAR, ≤ ₱50,000 → ICS. */
 export function resolveDocType(totalAmount: number | null | undefined): AccountabilityDocType {
   const n = Number(totalAmount);
   if (Number.isFinite(n) && n > ISSUANCE_THRESHOLD) return "PAR";
   return "ICS";
+}
+
+/** Human label used in confirmations and document headers. */
+export function issuanceDocLabel(docType: string): string {
+  if (docType === "PAR") return "Property Acknowledgment Receipt";
+  if (docType === "RIS") return "Requisition and Issue Slip";
+  if (docType === "ICS") return "Inventory Custodian Slip";
+  return docType;
+}
+
+/** Download route slug for a filled accountability workbook. */
+export function issuanceDocSlug(docType: string): "par-xlsx" | "ics-xlsx" | "ris-xlsx" {
+  if (docType === "RIS") return "ris-xlsx";
+  if (docType === "ICS") return "ics-xlsx";
+  return "par-xlsx";
 }
 
 export function formatPeso(value: number | null | undefined): string {

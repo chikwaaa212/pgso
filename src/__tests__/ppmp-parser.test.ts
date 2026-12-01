@@ -124,8 +124,8 @@ test("GUADA nested sheet inherits parent project budget", async () => {
   assert.ok(bond, "child sub-item present");
   assert.strictEqual(bond.qty, 10);
   assert.strictEqual(bond.unit, "reams");
-  assert.strictEqual(bond.budget_cents, null);
-  assert.strictEqual(bond.budget_scope, null);
+  assert.strictEqual(bond.budget_cents, 3602270);
+  assert.strictEqual(bond.budget_scope, "inherited");
   assert.strictEqual(bond.office, "PGO");
 });
 

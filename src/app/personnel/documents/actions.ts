@@ -194,6 +194,7 @@ export type DocumentsTab =
   | 'iar'
   | 'par'
   | 'ics'
+  | 'ris'
 
 /**
  * Per-tab page window (PAGE_SIZE = 10): only the ACTIVE tab fetches.
@@ -252,6 +253,11 @@ export async function getDocumentsTabPage(
       const r = await getIssuancesPage({ page, pageSize, q, docType: 'ICS' })
       return passthrough(r)
     }
+    case 'ris': {
+      const { getIssuancesPage } = await import('../issuances/actions')
+      const r = await getIssuancesPage({ page, pageSize, q, docType: 'RIS' })
+      return passthrough(r)
+    }
   }
 }
 
@@ -261,14 +267,14 @@ export async function getDocumentsCounts(): Promise<Record<DocumentsTab, number>
   return withScopedCache('personnel:documents-counts', 60, async () => {
     const zeros: Record<DocumentsTab, number> = {
       delivery: 0, inspection: 0, stocks: 0, assets: 0,
-      repairs: 0, iar: 0, par: 0, ics: 0,
+      repairs: 0, iar: 0, par: 0, ics: 0, ris: 0,
     }
     try {
       const scope = await getPersonnelScope()
       if (scope.isEmpty || !scope.userId) return zeros
       const me = scope.userId
       const all = scope.isSuperAdmin
-      const [delivery, inspection, stocks, assets, repairs, iars, pars, icss] =
+      const [delivery, inspection, stocks, assets, repairs, iars, pars, icss, riss] =
         await Promise.all([
           prisma.delivery.count({ where: all ? {} : { received_by: me } }),
           prisma.delivery.count({
@@ -331,6 +337,19 @@ export async function getDocumentsCounts(): Promise<Record<DocumentsTab, number>
               return 0
             }
           })(),
+          (async () => {
+            try {
+              const r = all
+                ? await prisma.$queryRaw<Array<{ count: bigint }>>`
+                    SELECT COUNT(*)::bigint AS count FROM issuance_records WHERE doc_type = 'RIS'`
+                : await prisma.$queryRaw<Array<{ count: bigint }>>`
+                    SELECT COUNT(*)::bigint AS count FROM issuance_records
+                    WHERE doc_type = 'RIS' AND created_by = ${me}::uuid`
+              return Number(r[0]?.count ?? 0)
+            } catch {
+              return 0
+            }
+          })(),
         ])
       return {
         delivery,
@@ -341,6 +360,7 @@ export async function getDocumentsCounts(): Promise<Record<DocumentsTab, number>
         iar: iars,
         par: pars,
         ics: icss,
+        ris: riss,
       }
     } catch (e) {
       console.error('[getDocumentsCounts]', e)

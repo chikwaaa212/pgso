@@ -29,6 +29,10 @@ export interface Recommendation {
   rule: string
   title: string
   subject: string
+  /** Human-facing record identifier: stock code or asset code. */
+  identifier?: string | null
+  /** Which registry owns the record — decides the label and destination. */
+  kind?: 'stock' | 'asset'
   priority: Priority
   /** Plain-language explanation with the actual numbers. */
   reason: string

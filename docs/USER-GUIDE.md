@@ -221,23 +221,19 @@ Most employees only need two questions answered: “What do I hold?” and “Wh
 
 ---
 
-### 5.2 My Assets — `/employee/assets`
+### 5.2 Assigned — `/employee/assigned`
 
-**Where to find it:** Employee portal → **My Assets**.
+**Where to find it:** Employee portal → **Assigned**.
 
 **What you see**
 
-1. **Assigned assets** — every asset and stock lot currently assigned to you.
-   - Account code, quantity, date received, location, condition.
-   - The type (asset or stock) and current status.
-2. **Requested & transferred to me** — requests and transfers that involve you, with their status.
-3. **My PAR / ICS documents** — the accountability documents issued to you, with a **Download** button.
+1. **Assigned to me** — every asset and stock lot currently assigned to you, in one data table with account code, quantity, status, received source, location, condition and tag.
+2. **Transferred to me** — transfers others addressed to your name, with status, dates, any RIS/PAR/ICS document and QR.
 
 **What you can do**
 
-- Search and filter the list.
-- Open an asset to see more detail.
-- Download your PAR or ICS as an Excel workbook.
+- Search the list and switch between the two tabs.
+- Open a tracked piece's printable tag.
 - Show the QR code for a completed request so personnel can scan it during handover.
 
 **What the system does**
@@ -464,7 +460,7 @@ This is the rule that prevents phantom inventory and overpayment. A short delive
 | `available` | In the registry, not assigned to anyone. |
 | `in use` | Assigned to an employee. |
 | `maintenance` | Under repair. |
-| `retired` | Disposed or no longer serviceable. |
+| `disposed` | Disposed or no longer serviceable. |
 
 **What the system does**
 
@@ -766,7 +762,7 @@ Reports are where the system becomes management information rather than data ent
 | Group | What it looks at | Example advice |
 | --- | --- | --- |
 | **Replenishment** | Stock at or below its reorder threshold. | “Order 200 reams — you have 15 on hand and used 240 last year.” |
-| **Replacement & disposal** | Assets that are unserviceable, repair-heavy, or retired without disposal paperwork. | “This printer has had 4 repairs; compare repair cost with replacement.” |
+| **Replacement & disposal** | Assets that are unserviceable, repair-heavy, or disposed without disposal paperwork. | “This printer has had 4 repairs; compare repair cost with replacement.” |
 | **Idle & reassignment** | Available assets idle beyond **180 days**, assets matching a pending request, and duplicate custody. | “This laptop has been available for 2 years; a pending request matches it.” |
 | **PPMP quantity signals** | Actual issuance history over the last **three fiscal years**. | “History suggests buying 120 units, not the 300 in the draft plan.” |
 
@@ -787,12 +783,24 @@ This is the difference between a record-keeping system and a decision-support sy
 
 **Where to find it:** Personnel → **PPMP** (Super Admin: `/super-admin/ppmp`, labeled **PPMP Files**).
 
-PPMP is the **Procurement Plan for Goods and Services**. This module turns uploaded workbooks into analysis and a draft plan.
+PPMP is the **Procurement Plan for Goods and Services**. The landing page (`/personnel/ppmp`) is a multi-office **procurement-analysis dashboard**; the vault/planning screen lives at `/personnel/ppmp/planning`, and cross-year analytics at `/personnel/ppmp/analytics`.
+
+#### Procurement analysis
+
+1. Open **PPMP**.
+2. Select one or more uploaded workbooks (or upload `.xlsx`/`.csv` from the dashboard).
+3. Run the analysis.
+4. Review **Overview**, **Pareto / ABC**, **Kraljic**, **Consolidation**, **Price outliers**, **Schedule / Q4**, **Contract splitting**, and **Data quality**.
+5. Export to **Excel** or **PDF**, or generate the optional **Narrative** from the computed JSON.
+
+- **Settings** controls the thresholds, allowed procurement modes, and mode synonyms.
+- **Office mapping** auto-detects headers and saves the confirmed mapping per office.
+- **Supply-risk scores** (1–5) drive the Kraljic quadrants.
 
 #### Uploading files
 
 1. Open **PPMP**.
-2. Upload an `.xlsx` workbook (maximum **10 MB**).
+2. Upload an `.xlsx` or `.csv` file (maximum **10 MB**).
 3. The system parses the sheets, detects fiscal years, counts usable rows, and records a SHA-256 fingerprint.
 4. The same workbook uploaded twice is recognized and not stored twice for the same user.
 5. Uploaded files appear in the vault.
@@ -801,9 +809,10 @@ PPMP is the **Procurement Plan for Goods and Services**. This module turns uploa
 
 | Limit | Value |
 | --- | --- |
-| File type | `.xlsx` only (`.xls` must be re-saved) |
+| File type | `.xlsx` or `.csv` (`.xls` must be re-saved) |
 | File size | 10 MB |
-| Files per analysis/planning run | 3 |
+| Files per procurement-analysis run | 10 |
+| Files per cross-year analysis/planning run | 3 |
 | Analyses per user per hour | 100 |
 | Sheets per workbook | 100 |
 
@@ -1097,7 +1106,7 @@ This section ties everything together. Follow one delivery and one employee thro
 | `available` | In the registry, not assigned. |
 | `in use` | Assigned to an employee. |
 | `maintenance` | Under repair. |
-| `retired` | Disposed / no longer serviceable. |
+| `disposed` | Disposed / no longer serviceable. |
 
 ### Requests
 

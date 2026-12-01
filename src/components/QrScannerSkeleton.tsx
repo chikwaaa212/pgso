@@ -11,7 +11,6 @@ export function QrScannerSkeleton() {
       aria-hidden="true"
     >
       <div className="flex flex-col gap-2">
-        <div className="h-3 w-24 rounded bg-navy-100" />
         <div className="h-8 w-48 rounded bg-navy-100" />
         <div className="h-4 w-full max-w-lg rounded bg-navy-100" />
       </div>
@@ -34,20 +33,13 @@ export function QrScannerSkeleton() {
           </div>
         </div>
 
-        <div className="flex flex-col gap-4">
-          {[0, 1].map((card) => (
-            <div
-              key={card}
-              className="rounded-xl border border-navy-200 bg-white p-4"
-            >
-              <div className="h-4 w-36 rounded bg-navy-100" />
-              <div className="mt-3 flex flex-col gap-2.5">
-                <div className="h-8 w-full rounded bg-navy-100" />
-                <div className="h-8 w-full rounded bg-navy-100" />
-                <div className="h-8 w-4/5 rounded bg-navy-100" />
-              </div>
-            </div>
-          ))}
+        <div className="rounded-xl border border-navy-200 bg-white p-4">
+          <div className="h-4 w-36 rounded bg-navy-100" />
+          <div className="mt-3 flex flex-col gap-2.5">
+            <div className="h-8 w-full rounded bg-navy-100" />
+            <div className="h-8 w-full rounded bg-navy-100" />
+            <div className="h-8 w-4/5 rounded bg-navy-100" />
+          </div>
         </div>
       </div>
     </div>

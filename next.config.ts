@@ -41,6 +41,8 @@ const nextConfig: NextConfig = {
     return [
       { source: "/personnel/inventory", destination: "/personnel/stocks", permanent: true },
       { source: "/super-admin/inventory", destination: "/super-admin/stocks", permanent: true },
+      // The employee accountability page moved from /assets to /assigned.
+      { source: "/employee/assets", destination: "/employee/assigned", permanent: true },
     ];
   },
 };

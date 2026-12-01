@@ -4,14 +4,14 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import {
-  Boxes,
   Eye,
-  Layers3,
   PackageSearch,
   QrCode,
   Send,
+  ShieldCheck,
   TriangleAlert,
   Users,
+  X,
 } from 'lucide-react'
 import { Card } from '@/components/ui/card'
 import { PageHeader } from '@/components/personnel/PageHeader'
@@ -43,22 +43,30 @@ import {
   type IssuanceOptimisticLine,
 } from '@/components/personnel/IssuanceDialog'
 import { TablePager } from '@/components/personnel/TablePager'
+import { AddStockDialog } from '@/components/personnel/AddStockDialog'
+import { AssetUnitsList } from '@/components/personnel/AssetUnitsList'
 import { EmptySearchState } from '@/components/personnel/EmptySearchState'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { useCachedAction } from '@/hooks/use-cached-action'
 import { buildQueryKey, resourcePrefix } from '@/lib/query-keys'
 import { assetOptionDisabledReason } from '@/lib/asset-option'
 import { CLIENT_CACHE_KEYS, bustClientCache } from '@/lib/client-cache'
-import { cn } from '@/lib/utils'
 import { STOCKS_PAGE_SIZE } from './constants'
 import InventoryLoading from './loading'
 import assetStyles from '../assets/page.module.css'
+import qrRecord from '../issues/qr-record.module.css'
 import styles from './page.module.css'
 
 type Level = 'ok' | 'low' | 'critical' | 'out' | 'none'
 
 /** On-demand QR target — the list window never carries 1000 data URLs. */
-type QrTarget = { id: string; label: string; qr_data_url?: string }
+type QrTarget = {
+  id: string
+  article: string | null
+  account_code: string | null
+  qr_code: string | null
+  qr_data_url?: string | null
+}
 
 function levelOf(item: InventoryRow): Level {
   if (item.quantity <= 0) return 'out'
@@ -111,11 +119,6 @@ function assigneeDate(value: string | null) {
 }
 
 /** Yellow 24px action buttons — same treatment as the assets page. */
-const ACTION_BTN = cn(
-  'h-6 gap-1.5 rounded-[4px] border border-yellow-500 bg-yellow-500 px-3 text-xs font-semibold',
-  'text-navy-900 opacity-[0.85] transition-colors hover:bg-yellow-400 hover:text-navy-900 hover:opacity-100 disabled:opacity-40'
-)
-
 const LEVEL_FILTERS = [
   { value: 'all', label: 'All stock levels' },
   { value: 'ok', label: 'In stock' },
@@ -217,21 +220,6 @@ function PersonnelInventoryContent() {
     none: statsData?.none ?? 0,
   }
   const attention = stats.out + stats.critical + stats.low
-  const attentionTone = stats.out > 0 || stats.critical > 0 ? 'bad' : 'warn'
-  const attentionMeta =
-    stats.skus === 0
-      ? 'No stock records yet'
-      : attention === 0
-        ? stats.none > 0
-          ? `${stats.none} item${stats.none !== 1 ? 's have' : ' has'} no reorder point`
-          : 'All items are above their reorder point'
-        : [
-            stats.out > 0 ? `${stats.out} out of stock` : '',
-            stats.critical > 0 ? `${stats.critical} critical` : '',
-            stats.low > 0 ? `${stats.low} low` : '',
-          ]
-            .filter(Boolean)
-            .join(' · ')
 
   // Local filtering + paging over the loaded stock window.
   const filtered = useMemo(() => {
@@ -277,17 +265,6 @@ function PersonnelInventoryContent() {
     setPage(1)
     setSelectedId(null)
   }
-
-  const selectedRow = rows.find((r) => r.id === selectedId) ?? null
-  // Shared availability rule — the row action, the header action and the
-  // issuance dialog all agree on what "assignable" means.
-  const selectedAssignReason = selectedRow
-    ? assetOptionDisabledReason({
-        source: 'stock',
-        quantity: selectedRow.quantity,
-      })
-    : null
-  const selectedAssignable = selectedRow !== null && selectedAssignReason === null
 
   const reload = useCallback(() => {
     // Own write (issue/assign): drop the affected client caches, then refetch
@@ -348,23 +325,37 @@ function PersonnelInventoryContent() {
     [mutateLedger]
   )
 
-  // QR is generated on demand for the one row you click.
+  // QR is generated on demand for the one row you click — the list window
+  // never carries 1000 data URLs. The overlay opens immediately with the row's
+  // name/account code and fills in the unit tags as the record loads.
   const openQr = useCallback(async (row: InventoryRow) => {
-    setQrRow({ id: row.id, label: row.item_name })
+    setQrRow({
+      id: row.id,
+      article: row.item_name,
+      account_code: row.account_code,
+      qr_code: null,
+      qr_data_url: null,
+    });
     setQrLoading(true)
     try {
       const fresh = await getUnifiedAsset(row.id)
-      if (fresh?.qr_data_url) {
+      if (fresh) {
         setQrRow((prev) =>
           prev && prev.id === row.id
-            ? { ...prev, qr_data_url: fresh.qr_data_url }
+            ? {
+                id: fresh.id,
+                article: fresh.article ?? row.item_name,
+                account_code: fresh.account_code ?? row.account_code,
+                qr_code: fresh.qr_code ?? null,
+                qr_data_url: fresh.qr_data_url ?? null,
+              }
             : prev
         )
       }
     } catch {
-      /* keep the placeholder */
+      /* keep the row's own details */
     } finally {
-      setQrLoading(false)
+      setQrLoading(false);
     }
   }, [])
 
@@ -373,79 +364,9 @@ function PersonnelInventoryContent() {
   return (
     <section className={styles.section}>
       <PageHeader
-        eyebrow="Inventory"
         title="Stocks"
-        subtitle="Inventory is filled automatically by passed inspections."
-        meta={`${statsData ? fmtNumber(stats.skus) : "—"} SKU${
-          stats.skus === 1 ? "" : "s"
-        } · ${statsData ? fmtNumber(stats.units) : "—"} units on hand`}
-        actions={
-          <div className={styles.headerActions}>
-            <Button
-              type="button"
-              disabled={selectedId !== null && !selectedAssignable}
-              title={
-                selectedId !== null && !selectedAssignable
-                  ? `Cannot assign — ${(selectedAssignReason ?? 'unavailable').toLowerCase()}`
-                  : 'Issue the selected stock item to an employee'
-              }
-              onClick={() => {
-                setPresetAssetId(selectedId)
-                setIssuanceOpen(true)
-              }}
-              className={ACTION_BTN}
-            >
-              <Send size={13} aria-hidden="true" />
-              Issue / Assign
-            </Button>
-          </div>
-        }
+        actions={<AddStockDialog onSaved={reload} />}
       />
-
-      <div className={styles.summary}>
-        <div className={styles.summaryCard}>
-          <span className={styles.summaryIcon}>
-            <Boxes size={16} aria-hidden="true" />
-          </span>
-          <div className={styles.summaryBody}>
-            <p className={styles.summaryLabel}>Items in the ledger</p>
-            <p className={styles.summaryValue}>
-              {statsData ? fmtNumber(stats.skus) : '—'}
-            </p>
-            <p className={styles.summaryMeta}>
-              Distinct items with stock records
-            </p>
-          </div>
-        </div>
-
-        <div className={styles.summaryCard}>
-          <span className={styles.summaryIcon}>
-            <Layers3 size={16} aria-hidden="true" />
-          </span>
-          <div className={styles.summaryBody}>
-            <p className={styles.summaryLabel}>Units on hand</p>
-            <p className={styles.summaryValue}>
-              {statsData ? fmtNumber(stats.units) : '—'}
-            </p>
-            <p className={styles.summaryMeta}>
-              Total quantity across all items
-            </p>
-          </div>
-        </div>
-
-        <div className={styles.summaryCard} data-tone={attention > 0 ? attentionTone : undefined}>
-          <span className={styles.summaryIcon}>
-            <TriangleAlert size={16} aria-hidden="true" />
-          </span>
-          <div className={styles.summaryBody}>
-            <p className={styles.summaryLabel}>Needs replenishment</p>
-            <p className={styles.summaryValue}>
-              {statsData ? fmtNumber(attention) : '—'}
-            </p>
-            <p className={styles.summaryMeta}>{attentionMeta}</p>
-          </div>
-        </div>
-      </div>
 
       {statsData && attention > 0 ? (
         <div className={styles.notice} role="alert">
@@ -560,12 +481,12 @@ function PersonnelInventoryContent() {
               <thead>
                 <tr>
                   <th className={assetStyles.cCode}>Account Code</th>
-                  <th className={assetStyles.cType}>Type</th>
                   <th className={assetStyles.cTitle}>Stock Title</th>
                   <th className={assetStyles.cQty}>Qty Available</th>
                   <th className={assetStyles.cAvailability}>Availability</th>
                   <th className={assetStyles.cAssignee}>Assigned to</th>
                   <th className={`${assetStyles.cStatus} ${styles.statusCol}`}>Status</th>
+                  <th className={assetStyles.cQr}>QR code</th>
                   <th className={assetStyles.cActions}>Actions</th>
                 </tr>
               </thead>
@@ -615,9 +536,6 @@ function PersonnelInventoryContent() {
                             <span className={assetStyles.titleDesc}>{accountText}</span>
                           ) : null}
                         </span>
-                      </td>
-                      <td className={assetStyles.cType} title={item.category ?? undefined}>
-                        {item.category ?? <span className={styles.muted}>—</span>}
                       </td>
                       <td
                         className={assetStyles.cTitle}
@@ -696,6 +614,18 @@ function PersonnelInventoryContent() {
                           {levelLabel(rowLevel)}
                         </span>
                       </td>
+                      <td className={assetStyles.cQr} onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          className={assetStyles.rowActionMuted}
+                          title="View QR codes"
+                          aria-label={`View QR codes of ${item.item_name}`}
+                          onClick={() => void openQr(item)}
+                        >
+                          <QrCode size={14} aria-hidden="true" />
+                          View QR
+                        </button>
+                      </td>
                       <td className={assetStyles.cActions} onClick={(e) => e.stopPropagation()}>
                         <span className={assetStyles.actionsCell}>
                           <Link
@@ -723,15 +653,6 @@ function PersonnelInventoryContent() {
                           >
                             <Send size={14} aria-hidden="true" />
                             Assign
-                          </button>
-                          <button
-                            type="button"
-                            className={assetStyles.rowIconAction}
-                            title="Show QR code"
-                            aria-label={`Show QR code of ${item.item_name}`}
-                            onClick={() => void openQr(item)}
-                          >
-                            <QrCode size={14} />
                           </button>
                         </span>
                       </td>
@@ -817,42 +738,67 @@ function PersonnelInventoryContent() {
           }
         }}
       >
-        <DialogContent className="bg-white sm:max-w-xs dark:bg-white">
-          <DialogHeader>
-            <DialogTitle>QR code</DialogTitle>
-            <DialogDescription>
-              {qrRow ? `Stock — ${qrRow.label}` : '—'}
-            </DialogDescription>
-          </DialogHeader>
-          <div className={assetStyles.qrOverlayBody}>
-            {qrRow?.qr_data_url ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={qrRow.qr_data_url}
-                alt={`QR code for ${qrRow.label}`}
-                className={assetStyles.qrOverlayImg}
-                width={96}
-                height={96}
-                loading="lazy"
-                decoding="async"
+        <DialogContent
+          className={`${qrRecord.dialogWide} sm:max-w-2xl`}
+          showCloseButton={false}
+        >
+          <DialogTitle className="sr-only">
+            Unit tags &amp; QR codes
+            {qrRow ? ` — ${qrRow.article ?? qrRow.account_code ?? 'stock item'}` : ''}
+          </DialogTitle>
+          {qrRow ? (
+            <article className={qrRecord.record}>
+              <header className={qrRecord.header}>
+                <div className={qrRecord.headerBar}>
+                  <span className={qrRecord.docTag}>STOCK</span>
+                  <span className={qrRecord.docNo}>
+                    {qrRow.account_code ?? qrRow.qr_code ?? 'No account code'}
+                  </span>
+                  <button
+                    type="button"
+                    className={qrRecord.closeBtn}
+                    onClick={() => setQrRow(null)}
+                    aria-label="Close"
+                    title="Close"
+                  >
+                    <X size={16} aria-hidden="true" />
+                  </button>
+                </div>
+                <h2 className={qrRecord.headerTitle}>Unit tags &amp; QR codes</h2>
+                <p className={qrRecord.headerSub}>
+                  {qrRow.article ?? qrRow.account_code ?? 'Stock item'} — one item
+                  code per piece
+                </p>
+              </header>
+
+              <AssetUnitsList
+                recordId={qrRow.id}
+                fallbackQr={qrRow.qr_data_url ?? undefined}
+                fallbackCode={qrRow.qr_code ?? qrRow.account_code}
               />
-            ) : (
-              <span className={assetStyles.qrPlaceholder}>
-                {qrLoading ? 'Generating QR code…' : 'No QR code'}
-              </span>
-            )}
-            <p className={assetStyles.qrValue}>{qrRow?.label ?? '—'}</p>
-          </div>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setQrRow(null)}
-              className="h-8 rounded-[4px] px-3.5 text-xs font-semibold"
-            >
-              Close
-            </Button>
-          </DialogFooter>
+
+              <footer className={qrRecord.footer}>
+                <p className={qrRecord.note}>
+                  <ShieldCheck size={15} aria-hidden="true" />
+                  <span>
+                    Every physical piece has its own item code and QR tag. Scan a
+                    tag to open that piece&apos;s record.
+                  </span>
+                </p>
+                <div className={qrRecord.actions}>
+                  <button
+                    type="button"
+                    className={qrRecord.btnOutline}
+                    onClick={() => setQrRow(null)}
+                  >
+                    Close
+                  </button>
+                </div>
+              </footer>
+            </article>
+          ) : qrLoading ? (
+            <p className={assetStyles.qrPlaceholder}>Generating QR code…</p>
+          ) : null}
         </DialogContent>
       </Dialog>
 
@@ -866,6 +812,7 @@ function PersonnelInventoryContent() {
           }}
           mode="direct"
           presetAssetId={presetAssetId}
+          lockedKind="stock"
           onOptimisticSubmit={applyIssuanceOptimistic}
           onFailure={refreshLedger}
           onSuccess={() => {
@@ -887,7 +834,6 @@ export default function PersonnelInventoryPage() {
           <div className={styles.header}>
             <div>
               <h1 className={styles.title}>Stocks</h1>
-              <p className={styles.subtitle}>Loading stock ledger…</p>
             </div>
           </div>
         </section>

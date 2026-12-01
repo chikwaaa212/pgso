@@ -32,7 +32,7 @@ function fmtCurrency(value: number | null) {
 function statusMeta(status: string | null): { label: string; tone: Tone } {
   if (!status) return { label: "—", tone: "info" };
   if (status === "available") return { label: label(status), tone: "ok" };
-  if (status === "retired") return { label: label(status), tone: "warn" };
+  if (status === "disposed" || status === "retired") return { label: label(status), tone: "warn" };
   return { label: label(status), tone: "info" };
 }
 

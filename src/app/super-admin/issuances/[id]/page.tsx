@@ -4,8 +4,8 @@ import { notFound } from "next/navigation";
 import { browseIssuance, browseIssuances } from "../../browse/actions";
 import { AdminToolbar } from "@/components/super-admin/BrowseTable";
 import { fmtDate } from "@/lib/format";
-import { ParReportSheet } from "@/app/personnel/documents/par-report";
-import { IcsReportSheet } from "@/app/personnel/documents/ics-report";
+import { issuanceDocLabel } from "@/lib/issuance-rules";
+import { IssuancePdfFrame } from "@/components/personnel/IssuancePdfFrame";
 import receipt from "@/app/personnel/inspections/components/receipt.module.css";
 import acc from "@/app/personnel/issuances/issuance.module.css";
 
@@ -22,7 +22,7 @@ export default async function SuperAdminIssuanceReportPage({
   const issuance = await browseIssuance(id);
   if (!issuance) notFound();
 
-  const isPar = issuance.doc_type === "PAR";
+  const docTitle = issuanceDocLabel(issuance.doc_type);
 
   const others = (await browseIssuances())
     .filter(
@@ -36,13 +36,12 @@ export default async function SuperAdminIssuanceReportPage({
 
   return (
     <div className={receipt.page}>
-      <AdminToolbar backHref="/super-admin/issuances" backLabel="PAR / ICS" />
+      <AdminToolbar backHref="/super-admin/documents" backLabel="Documents" />
 
-      {isPar ? (
-        <ParReportSheet issuance={issuance} />
-      ) : (
-        <IcsReportSheet issuance={issuance} />
-      )}
+      <IssuancePdfFrame
+        href={`/api/personnel/issuances/${issuance.id}/pdf`}
+        title={`${docTitle} ${issuance.doc_no ?? ""}`.trim()}
+      />
 
       {others.length > 0 ? (
         <section className={acc.history} aria-label="Related issuances">

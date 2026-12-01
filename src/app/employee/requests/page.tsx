@@ -1,30 +1,34 @@
 "use client";
 
 import { useCallback, useMemo, useState } from "react";
-import Link from "next/link";
 import {
-  ArrowRight,
   CheckCircle2,
   ClipboardList,
-  Clock3,
   Plus,
   Search,
-  Send,
   X,
   XCircle,
 } from "lucide-react";
 import { requestTypeLabel } from "@/app/personnel/requests/request-types";
+import { parseTransferDestination } from "@/lib/transfer-target";
 import type { RequestRow } from "@/app/personnel/requests/actions";
 import { getMyRequests, getMyRequestOptions } from "../actions";
-import { NewRequestForm } from "./request-form";
+import { NewRequestDialog } from "./request-form";
 import { RequestQrButton } from "@/components/personnel/RequestQrButton";
+import { RequestIssuanceButton } from "@/app/personnel/requests/request-issuance-button";
 import { useCachedAction } from "@/hooks/use-cached-action";
 import { buildQueryKey } from "@/lib/query-keys";
+import { cn } from "@/lib/utils";
 import RequestsLoading from "./loading";
 import shell from "../page-shell.module.css";
-import styles from "./page.module.css";
 
 type Tone = "ok" | "warn" | "bad" | "info" | "neutral";
+
+/** Same yellow 24px action button used on the Super Admin / personnel Issues page. */
+const ACTION_BTN = cn(
+  "inline-flex h-6 items-center justify-center gap-1.5 rounded-[4px] border border-yellow-500 bg-yellow-500 px-3 text-xs font-semibold",
+  "text-navy-900 opacity-[0.85] transition-colors hover:bg-yellow-400 hover:text-navy-900 hover:opacity-100 disabled:opacity-40"
+);
 
 const STATUS_CHIPS = [
   { key: "all", label: "All" },
@@ -58,10 +62,28 @@ function fmtDate(value: string | null) {
   });
 }
 
-/** Last line of the reason block - the form stores notes on multiple lines. */
-function reasonLine(request: RequestRow) {
-  const value = request.description?.split("\n").filter(Boolean).pop();
-  return value?.trim() || "-";
+/**
+ * A transfer issues its PAR/ICS to the *recipient*, not to the employee who
+ * filed the transfer. The filer therefore gets a completion note instead of a
+ * document button they are not allowed to open.
+ */
+function transferCompletionNote(request: RequestRow) {
+  if (request.request_type !== "transfer") return null;
+  if (request.status !== "approved" && request.status !== "completed") return null;
+  const target = parseTransferDestination(request.description).name;
+  return target ? `Transferred to ${target}` : "Transfer complete";
+}
+
+/**
+ * Item column — the leading catalog / QR code only. Labels read
+ * "AST-… — item name", so the name is dropped here and the requestor sees
+ * the same identifier the personnel queue keys on. Multi-item requests keep
+ * their "N items — …" summary.
+ */
+function itemCode(request: RequestRow) {
+  const label = request.asset_label?.trim();
+  if (!label) return "-";
+  return label.split(" — ")[0] || "-";
 }
 
 export default function EmployeeRequestsPage() {
@@ -94,7 +116,7 @@ export default function EmployeeRequestsPage() {
 
   const requests = useMemo(() => snapshot?.requests ?? [], [snapshot]);
   const options = useMemo(
-    () => snapshot?.options ?? { assets: [], personnel: [] },
+    () => snapshot?.options ?? { assets: [], personnel: [], employees: [] },
     [snapshot]
   );
 
@@ -110,6 +132,7 @@ export default function EmployeeRequestsPage() {
 
   const [status, setStatus] = useState<string>("all");
   const [query, setQuery] = useState("");
+  const [dialogOpen, setDialogOpen] = useState(false);
 
   const visibleRequests = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -135,19 +158,8 @@ export default function EmployeeRequestsPage() {
   if (!snapshot) {
     return (
       <section className={shell.page}>
-        <nav className={shell.crumb} aria-label="Breadcrumb">
-          <Link href="/employee/dashboard" className={shell.crumbLink}>
-            Employee
-          </Link>
-          <span aria-hidden="true">/</span>
-          <span data-current="true">My Requests</span>
-        </nav>
         <header className={shell.pageHead}>
           <div className={shell.headText}>
-            <span className={shell.eyebrow}>
-              <ClipboardList size={12} aria-hidden="true" />
-              Service desk
-            </span>
             <h1 className={shell.title}>My Requests</h1>
             <p className={shell.subtitle}>
               {error || "Could not load your requests."}
@@ -175,127 +187,21 @@ export default function EmployeeRequestsPage() {
 
   return (
     <section className={shell.page}>
-      <nav className={shell.crumb} aria-label="Breadcrumb">
-        <Link href="/employee/dashboard" className={shell.crumbLink}>
-          Employee
-        </Link>
-        <span aria-hidden="true">/</span>
-        <span data-current="true">My Requests</span>
-      </nav>
-
       <header className={shell.pageHead}>
         <div className={shell.headText}>
-          <span className={shell.eyebrow}>
-            <ClipboardList size={12} aria-hidden="true" />
-            Service desk
-          </span>
           <h1 className={shell.title}>My Requests</h1>
-          <p className={shell.subtitle}>
-            Transfer or report an item for repair, request disposal of a
-            serviceable-out item, or request a new assignment. PGSO personnel
-            review every request and update its status here.
-          </p>
         </div>
         <div className={shell.headActions}>
-          <Link href="/employee/assets" className={shell.btnSecondary}>
-            My assets
-            <ArrowRight size={14} aria-hidden="true" />
-          </Link>
-          <a href="#file-request" className={shell.btnPrimary}>
+          <button
+            type="button"
+            onClick={() => setDialogOpen(true)}
+            className={ACTION_BTN}
+          >
             <Plus size={14} aria-hidden="true" />
             New request
-          </a>
+          </button>
         </div>
       </header>
-
-      {/* ---------------- Stat strip ---------------- */}
-      <div className={shell.statStrip}>
-        <button
-          type="button"
-          className={shell.stat}
-          data-active={status === "all"}
-          onClick={() => setStatus("all")}
-          aria-pressed={status === "all"}
-        >
-          <span className={shell.statIcon}>
-            <ClipboardList size={15} aria-hidden="true" />
-          </span>
-          <span className={shell.statBody}>
-            <span className={shell.statValue}>{requests.length}</span>
-            <span className={shell.statLabel}>Requests filed</span>
-          </span>
-        </button>
-        <button
-          type="button"
-          className={shell.stat}
-          data-active={status === "pending"}
-          onClick={() => setStatus("pending")}
-          aria-pressed={status === "pending"}
-        >
-          <span className={shell.statIcon} data-tone="warn">
-            <Clock3 size={15} aria-hidden="true" />
-          </span>
-          <span className={shell.statBody}>
-            <span className={shell.statValue}>{counts.pending}</span>
-            <span className={shell.statLabel}>Awaiting review</span>
-          </span>
-        </button>
-        <button
-          type="button"
-          className={shell.stat}
-          data-active={status === "approved"}
-          onClick={() => setStatus("approved")}
-          aria-pressed={status === "approved"}
-        >
-          <span className={shell.statIcon} data-tone="info">
-            <Send size={15} aria-hidden="true" />
-          </span>
-          <span className={shell.statBody}>
-            <span className={shell.statValue}>{counts.approved}</span>
-            <span className={shell.statLabel}>Approved</span>
-          </span>
-        </button>
-        <button
-          type="button"
-          className={shell.stat}
-          data-active={status === "completed"}
-          onClick={() => setStatus("completed")}
-          aria-pressed={status === "completed"}
-        >
-          <span className={shell.statIcon} data-tone="ok">
-            <CheckCircle2 size={15} aria-hidden="true" />
-          </span>
-          <span className={shell.statBody}>
-            <span className={shell.statValue}>{counts.completed}</span>
-            <span className={shell.statLabel}>Completed</span>
-          </span>
-        </button>
-      </div>
-
-      {/* ---------------- File a request ---------------- */}
-      <section className={shell.panel} id="file-request">
-        <header className={shell.panelHead}>
-          <div className={shell.panelHeadText}>
-            <h2 className={shell.panelTitle}>
-              <Plus size={15} aria-hidden="true" />
-              File a new request
-            </h2>
-            <p className={shell.panelSub}>
-              New assignments can pick an asset or a stock lot (every delivery is an
-              asset; stock is its quantity on hand).
-            </p>
-          </div>
-        </header>
-        <div className={styles.formWrap}>
-          <NewRequestForm
-            assets={options.assets}
-            personnel={options.personnel}
-            onFiled={refresh}
-            onOptimisticFile={handleOptimisticFile}
-            onOptimisticRollback={handleOptimisticRollback}
-          />
-        </div>
-      </section>
 
       {/* ---------------- History ---------------- */}
       <section className={shell.panel}>
@@ -306,7 +212,7 @@ export default function EmployeeRequestsPage() {
               Request history
             </h2>
             <p className={shell.panelSub}>
-              Newest first, with live status and the QR copy once completed.
+              Newest first, with live status and a QR record for every request.
             </p>
           </div>
           <div className={shell.panelActions}>
@@ -321,7 +227,7 @@ export default function EmployeeRequestsPage() {
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search type, item, recipient, reason..."
+              placeholder="Search type, item, recipient..."
               className={shell.searchInput}
               aria-label="Search my requests"
             />
@@ -369,7 +275,7 @@ export default function EmployeeRequestsPage() {
             </p>
             <p className={shell.emptyText}>
               {requests.length === 0
-                ? "File a request above - transfers, repairs and new assignments all show up here."
+                ? "Use the New request button - transfers, repairs and new assignments all show up here."
                 : "Try a different search term or switch the status filter back to all."}
             </p>
             {requests.length > 0 && (
@@ -393,41 +299,73 @@ export default function EmployeeRequestsPage() {
                   <th>Type</th>
                   <th>Sent to</th>
                   <th>Item</th>
-                  <th>Reason</th>
                   <th>Status</th>
                   <th>Filed</th>
                   <th>Resolved</th>
+                  <th>Documents</th>
                   <th>QR</th>
                 </tr>
               </thead>
               <tbody>
-                {visibleRequests.map((r) => (
-                  <tr key={r.id}>
-                    <td>{requestTypeLabel(r.request_type)}</td>
-                    <td>{r.recipient_name ?? "-"}</td>
-                    <td className={shell.colWide}>{r.asset_label ?? "-"}</td>
-                    <td className={shell.colWide}>{reasonLine(r)}</td>
-                    <td>
-                      <span className={shell.pill} data-tone={tone(r.status)}>
-                        {statusLabel(r.status)}
-                      </span>
-                    </td>
-                    <td className={shell.mutedCell}>{fmtDate(r.date_requested)}</td>
-                    <td className={shell.mutedCell}>{fmtDate(r.date_resolved)}</td>
-                    <td>
-                      {(r.status ?? "pending") === "completed" ? (
+                {visibleRequests.map((r) => {
+                  const completionNote = transferCompletionNote(r);
+                  return (
+                    <tr key={r.id}>
+                      <td>{requestTypeLabel(r.request_type)}</td>
+                      <td>{r.recipient_name ?? "-"}</td>
+                      <td className={shell.colWide}>{itemCode(r)}</td>
+                      <td>
+                        <span className={shell.pill} data-tone={tone(r.status)}>
+                          {statusLabel(r.status)}
+                        </span>
+                      </td>
+                      <td className={shell.mutedCell}>{fmtDate(r.date_requested)}</td>
+                      <td className={shell.mutedCell}>{fmtDate(r.date_resolved)}</td>
+                      <td className={shell.mutedCell}>
+                        {r.issuance &&
+                        !(
+                          r.request_type === "transfer" &&
+                          r.issuance.employee_id !== r.employee_id
+                        ) ? (
+                          <RequestIssuanceButton
+                            issuance={r.issuance}
+                            pdfHref={`/api/employee/issuances/${r.issuance.id}/pdf`}
+                          />
+                        ) : completionNote ? (
+                          <span
+                            className={shell.pill}
+                            data-tone="ok"
+                            title={`${completionNote} — the accountability document is held by the transfer recipient.`}
+                          >
+                            <CheckCircle2 size={11} aria-hidden="true" />
+                            {completionNote}
+                          </span>
+                        ) : (
+                          "-"
+                        )}
+                      </td>
+                      <td>
                         <RequestQrButton requestId={r.id} />
-                      ) : (
-                        <span className={shell.mutedCell}>-</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </section>
+
+      <NewRequestDialog
+        open={dialogOpen}
+        onOpenChange={setDialogOpen}
+        assets={options.assets}
+        personnel={options.personnel}
+        employees={options.employees ?? []}
+        onFiled={refresh}
+        onOptimisticFile={handleOptimisticFile}
+        onOptimisticRollback={handleOptimisticRollback}
+      />
     </section>
   );
 }

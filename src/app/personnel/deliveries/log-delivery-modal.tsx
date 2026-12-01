@@ -24,6 +24,7 @@ export function LogDeliveryModal() {
 
   const previewData: PreviewData = {
     ...draft.step1,
+    accountCode: draft.step1.accountCode ?? draft.step3.items[0]?.code ?? "",
     ...draft.step2,
     ...draft.recipient,
     items: draft.step3.items,
@@ -37,7 +38,7 @@ export function LogDeliveryModal() {
           className={styles.actionPrimary}
           style={{ height: 24 }}
           onClick={() => {
-            // Start every new delivery with a fresh draft + system PO reference.
+            // Start every new delivery with a fresh draft.
             draft.reset();
             setOpen(true);
           }}

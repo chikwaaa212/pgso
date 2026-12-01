@@ -1,14 +1,13 @@
 import type { ComponentType, SVGProps } from "react";
 import {
   Archive,
-  ArrowLeftRight,
   BarChart3,
   Boxes,
+  CalendarCheck,
   ClipboardCheck,
   ClipboardList,
   Database,
   Download,
-  FileSpreadsheet,
   FileText,
   LayoutDashboard,
   Lightbulb,
@@ -124,12 +123,6 @@ export function buildSuperAdminNav({
       icon: FileText,
       links: [
         {
-          label: "PAR / ICS",
-          href: "/super-admin/issuances",
-          description: "Accountability documents",
-          icon: ArrowLeftRight,
-        },
-        {
           label: "Documents",
           href: "/super-admin/documents",
           description: "RIS, PAR, ICS, AIR files",
@@ -141,12 +134,6 @@ export function buildSuperAdminNav({
           href: "/super-admin/templates",
           description: "Download Excel templates",
           icon: Download,
-        },
-        {
-          label: "PPMP Files",
-          href: "/super-admin/ppmp",
-          description: "All uploaded PPMP workbooks",
-          icon: FileSpreadsheet,
         },
       ],
     },
@@ -182,6 +169,12 @@ export function buildSuperAdminNav({
       hint: "Forecasts and analysis",
       icon: BarChart3,
       links: [
+        {
+          label: "PPMP",
+          href: "/super-admin/ppmp",
+          description: "Procurement planning & analysis",
+          icon: CalendarCheck,
+        },
         {
           label: "Reports",
           href: "/super-admin/reports",

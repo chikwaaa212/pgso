@@ -8,13 +8,16 @@ import { revalidatePath as nextRevalidatePath } from 'next/cache'
 function revalidatePath(path: string) {
   nextRevalidatePath(path)
   void import('@/lib/personnel-cache')
-    .then((m) => m.bustPersonnelScopes(['requests', 'dashboard', 'documents', 'issues', 'repairs']))
+    .then((m) => m.bustPersonnelScopes(['requests', 'dashboard', 'documents', 'issues', 'repairs', 'assets', 'inventory']))
     .catch(() => {})
 }
 import { createClient } from '@/lib/supabase/server'
 import prisma from '@/lib/prisma'
 import { writeAuditLog } from '@/lib/audit'
 import { generateQrDataUrl } from '@/lib/qrcode'
+import { isTransferTo } from '@/lib/transfer-target'
+import { isDisposedAssetStatus } from '@/lib/asset-condition'
+import { getHeldAssetQuantities } from '@/lib/held-assets'
 import {
   REQUEST_STATUSES,
   REQUEST_TYPES,
@@ -27,6 +30,8 @@ import {
 export interface RequestLine {
   id: string
   asset_id: string | null
+  /** Asset registry row vs stock/inventory lot — a request is never mixed. */
+  kind?: 'asset' | 'stock' | null
   description: string
   quantity: number
   unit_cost: number | null
@@ -50,6 +55,16 @@ export interface RequestRow {
   /** Structured line items (new) — legacy rows synthesize one from asset_id. */
   lines: RequestLine[]
   item_count: number
+  /** Issuance document generated when this request was approved & issued
+   *  (PAR / ICS / RIS). Null until the request has been prepared and assigned. */
+  issuance?: {
+    id: string
+    doc_type: string
+    doc_no: string | null
+    /** Holder the document was issued to. Transfers issue the PAR/ICS to the
+     *  recipient, not to the employee who filed the transfer. */
+    employee_id: string | null
+  } | null
 }
 
 function assetLabel(a: {
@@ -69,7 +84,7 @@ function assetLabel(a: {
 /** Label-only asset map (id → display label + account code) without the cost of
  * getAllUnifiedAssets(), which generates a QR data URL per row. */
 async function getAssetLabelMap(): Promise<
-  Map<string, { label: string; account_code: string | null }>
+  Map<string, { label: string; account_code: string | null; kind: 'asset' | 'stock' }>
 > {
   const [assetRows, stockRows] = await Promise.all([
     prisma.asset.findMany({
@@ -85,10 +100,20 @@ async function getAssetLabelMap(): Promise<
       select: { id: true, item_name: true, account_code: true },
     }),
   ])
-  const labels = new Map<string, { label: string; account_code: string | null }>()
+  const labels = new Map<
+    string,
+    { label: string; account_code: string | null; kind: 'asset' | 'stock' }
+  >()
   for (const a of assetRows)
-    labels.set(a.id, { label: assetLabel(a), account_code: a.account_code })
+    labels.set(a.id, {
+      label: assetLabel(a),
+      account_code: a.account_code,
+      kind: 'asset',
+    })
+  // createRequest treats an id present in both tables as an asset, so let the
+  // asset row win here too instead of letting the stock lot overwrite it.
   for (const s of stockRows) {
+    if (labels.has(s.id)) continue
     labels.set(s.id, {
       label: assetLabel({
         qr_code: null,
@@ -97,6 +122,7 @@ async function getAssetLabelMap(): Promise<
         description: null,
       }),
       account_code: s.account_code,
+      kind: 'stock',
     })
   }
   return labels
@@ -222,7 +248,10 @@ export async function getRequestsPage(
     ])
 
     const names = new Map(profiles.map((p) => [p.id, p.full_name ?? '—']))
-    const lineMap = await listRequestLines(requests.map((r) => r.id))
+    const [lineMap, issuanceMap] = await Promise.all([
+      listRequestLines(requests.map((r) => r.id)),
+      listRequestIssuances(requests.map((r) => r.id)),
+    ])
 
     const rows = await Promise.all(requests.map(async (r) => {
       const stored = lineMap.get(r.id) ?? []
@@ -230,12 +259,16 @@ export async function getRequestsPage(
       // from asset_id + the "Qty: N" description line.
       const lines: RequestLine[] =
         stored.length > 0
-          ? stored
+          ? stored.map((l) => ({
+              ...l,
+              kind: l.asset_id ? (labels.get(l.asset_id)?.kind ?? null) : null,
+            }))
           : r.asset_id
             ? [
                 {
                   id: '',
                   asset_id: r.asset_id,
+                  kind: labels.get(r.asset_id)?.kind ?? null,
                   description: '',
                   quantity: await parseQtyLine(r.description),
                   unit_cost: null,
@@ -266,6 +299,7 @@ export async function getRequestsPage(
         account_code: lineAccountCodes(lines, labels, r.asset_id),
         lines,
         item_count: lines.length,
+        issuance: issuanceMap.get(r.id) ?? null,
       }
     }))
     return { rows, total }
@@ -349,6 +383,35 @@ function num(v: unknown): number | null {
 }
 
 /**
+ * Resolve a set of item ids to their pool. Mirrors createRequest: an id that
+ * exists in both tables is treated as an asset.
+ */
+async function resolveItemKinds(
+  ids: string[]
+): Promise<Map<string, 'asset' | 'stock'>> {
+  const kinds = new Map<string, 'asset' | 'stock'>()
+  const unique = [...new Set(ids.filter(Boolean))]
+  if (unique.length === 0) return kinds
+  try {
+    const [assets, stocks] = await Promise.all([
+      prisma.asset.findMany({
+        where: { id: { in: unique } },
+        select: { id: true },
+      }),
+      prisma.inventoryItem.findMany({
+        where: { id: { in: unique } },
+        select: { id: true },
+      }),
+    ])
+    for (const s of stocks) kinds.set(s.id, 'stock')
+    for (const a of assets) kinds.set(a.id, 'asset')
+  } catch (e) {
+    console.error('[resolveItemKinds]', e)
+  }
+  return kinds
+}
+
+/**
  * Line items for the given requests. Raw SQL (not prisma.requestItem) so
  * this works even when the generated client predates migration 14 —
  * same pattern as issuance_records.
@@ -363,11 +426,17 @@ async function listRequestLines(
       SELECT id::text AS id, request_id::text AS request_id,
              asset_id::text AS asset_id, description, quantity, unit_cost
       FROM request_items WHERE request_id = ANY(${requestIds}::uuid[]) ORDER BY created_at ASC`
+    // Resolve each line's pool so approval opens on the right document (a
+    // stock request must never fall back to the PAR/ICS overlay).
+    const kinds = await resolveItemKinds(
+      rows.map((r) => r.asset_id).filter((id): id is string => !!id)
+    )
     for (const row of rows) {
       const list = map.get(row.request_id) ?? []
       list.push({
         id: row.id,
         asset_id: row.asset_id,
+        kind: row.asset_id ? (kinds.get(row.asset_id) ?? null) : null,
         description: row.description ?? '',
         quantity: row.quantity ?? 1,
         unit_cost: num(row.unit_cost),
@@ -384,6 +453,51 @@ async function listRequestLines(
 export async function getRequestLines(requestId: string): Promise<RequestLine[]> {
   const map = await listRequestLines([requestId])
   return map.get(requestId) ?? []
+}
+
+interface RequestIssuanceDbRow {
+  request_id: string
+  id: string
+  doc_type: string
+  doc_no: string | null
+  employee_id: string | null
+}
+
+/** Latest issuance document (PAR / ICS / RIS) generated per request. */
+async function listRequestIssuances(
+  requestIds: string[]
+): Promise<
+  Map<
+    string,
+    { id: string; doc_type: string; doc_no: string | null; employee_id: string | null }
+  >
+> {
+  const map = new Map<
+    string,
+    { id: string; doc_type: string; doc_no: string | null; employee_id: string | null }
+  >()
+  if (requestIds.length === 0) return map
+  try {
+    const rows = await prisma.$queryRaw<RequestIssuanceDbRow[]>`
+      SELECT request_id::text AS request_id, id::text AS id, doc_type, doc_no,
+             employee_id::text AS employee_id
+      FROM issuance_records
+      WHERE request_id = ANY(${requestIds}::uuid[])
+      ORDER BY created_at DESC`
+    for (const row of rows) {
+      // Newest first — keep only the first document per request.
+      if (map.has(row.request_id)) continue
+      map.set(row.request_id, {
+        id: row.id,
+        doc_type: row.doc_type,
+        doc_no: row.doc_no,
+        employee_id: row.employee_id,
+      })
+    }
+  } catch (e) {
+    console.error('[listRequestIssuances]', e)
+  }
+  return map
 }
 
 // ─── Form options ────────────────────────────────────────────────────────────
@@ -742,57 +856,11 @@ export async function createRequest(
 
   if (!employeeId) return { error: 'Select the requesting employee.' }
 
-  // Resolve whether the picked item is an asset or a stock (inventory) item.
-  // (Legacy single-item path — transfer / repair / old clients.)
-  // Every delivered item is an asset; "stock" is just its quantity on hand.
-  let pickedKind: 'asset' | 'stock' | null = null
-  let stockOnHand = 0
-  let pickedFromHolder: string | null = null
-  if (assetId) {
-    const [asset, stock] = await Promise.all([
-      prisma.asset.findUnique({
-        where: { id: assetId },
-        select: { id: true, assigned_to: true, end_user: true, location: true },
-      }),
-      prisma.inventoryItem.findUnique({
-        where: { id: assetId },
-        select: { id: true, quantity: true, location: true, item_name: true },
-      }),
-    ])
-    if (!asset && !stock) return { error: 'Selected item no longer exists.' }
-    pickedKind = asset ? 'asset' : 'stock'
-    stockOnHand = stock?.quantity ?? 0
-    if (requestType === 'disposal') {
-      if (!asset) return { error: 'Select a registered asset to dispose.' }
-    }
-    if (requestType === 'transfer') {
-      if (asset) {
-        // Previous holder before this transfer: assigned employee → end_user.
-        let holder: string | null = asset.end_user?.trim() || null
-        if (asset.assigned_to) {
-          try {
-            const holderProfile = await prisma.profile.findUnique({
-              where: { id: asset.assigned_to },
-              select: { full_name: true },
-            })
-            if (holderProfile?.full_name?.trim()) holder = holderProfile.full_name.trim()
-          } catch {
-            // best-effort only
-          }
-        }
-        pickedFromHolder = holder
-      } else if (stock) {
-        pickedFromHolder = stock.location?.trim()
-          ? `PGSO stock — ${stock.location.trim()}`
-          : 'PGSO stock'
-      }
-    }
-  }
-
-  // New-assignment line items (multi-item). Each line: free-text description
-  // + optional asset/stock pick + quantity for stock picks. The live
-  // unit cost is snapshotted so issuance evaluation can still price the
-  // line even if the stock runs out before approval.
+  // ── Resolve item lines ───────────────────────────────────────────────────
+  // Every request type accepts multiple item lines. Legacy callers that send
+  // only assetId/quantity become one synthesized line, so transfer / repair /
+  // disposal keep behaving exactly as before. Every delivered item is an
+  // asset; "stock" is just its quantity on hand.
   interface ValidLine {
     assetId: string | null
     kind: 'asset' | 'stock' | null
@@ -800,140 +868,248 @@ export async function createRequest(
     quantity: number
     unitCost: number | null
   }
+  const rawLines: CreateRequestLineInput[] =
+    input.items && input.items.length > 0
+      ? input.items
+      : assetId
+        ? [{ assetId, description: input.itemNeeded, quantity }]
+        : []
+
+  const requiresItem =
+    requestType === 'transfer' ||
+    requestType === 'repair' ||
+    requestType === 'disposal' ||
+    requestType === 'return'
+  if (requiresItem && rawLines.length === 0) {
+    return {
+      error:
+        requestType === 'transfer'
+          ? 'Select the item to transfer.'
+          : requestType === 'repair'
+            ? 'Select the item needing repair.'
+            : requestType === 'return'
+              ? 'Select the item to return.'
+              : 'Select a registered asset to dispose.',
+    }
+  }
+
   const validLines: ValidLine[] = []
-  if (requestType === 'new_assignment') {
-    const rawLines: CreateRequestLineInput[] =
-      input.items && input.items.length > 0
-        ? input.items
-        : [
-            {
-              assetId: input.assetId,
-              description: input.itemNeeded,
-              quantity: input.quantity,
-            },
-          ]
-    // Batch ID lookups once (was 2× findUnique per line, serial).
-    const lineIds = [...new Set(rawLines.map((l) => l.assetId?.trim()).filter(Boolean) as string[])]
-    const [batchAssets, batchStocks] = lineIds.length > 0
-      ? await Promise.all([
-          prisma.asset.findMany({
-            where: { id: { in: lineIds } },
-            select: {
-              id: true,
-              article: true,
-              description: true,
-              unit_cost: true,
-              total_cost: true,
-              status: true,
-              quantity: true,
-              assigned_to: true,
-              condition: true,
-            },
-          }),
-          prisma.inventoryItem.findMany({
-            where: { id: { in: lineIds } },
-            select: { id: true, item_name: true, quantity: true, unit_cost: true },
-          }),
-        ])
-      : [[], []]
-    const assetById = new Map(batchAssets.map((a) => [a.id, a]))
-    const stockById = new Map(batchStocks.map((s) => [s.id, s]))
-    for (let i = 0; i < rawLines.length; i++) {
-      const line = rawLines[i]
-      const lineNo = `Item ${i + 1}`
-      const lineAssetId = line.assetId?.trim() || null
-      const lineDesc = line.description?.trim() ?? ''
-      if (!lineDesc) return { error: `${lineNo}: describe the item needed.` }
-      let kind: 'asset' | 'stock' | null = null
-      let onHand = 0
-      let snapCost: number | null = null
-      let stockName: string | null = null
-      if (lineAssetId) {
-        const asset = assetById.get(lineAssetId) ?? null
-        const stock = stockById.get(lineAssetId) ?? null
-        if (!asset && !stock)
-          return { error: `${lineNo}: selected item no longer exists.` }
-        kind = asset ? 'asset' : 'stock'
-        onHand = stock?.quantity ?? 0
-        stockName = stock?.item_name ?? null
-        if (asset) {
-          const blocked = assetOptionDisabledReason({
-            source: 'asset',
-            status: asset.status,
-            quantity: asset.quantity,
-            assigned_to: asset.assigned_to,
-            condition: asset.condition,
-          })
-          if (blocked) {
-            const name = asset.article ?? asset.description ?? 'Selected asset'
-            return {
-              error:
-                blocked === 'Already assigned'
-                  ? `${lineNo} (${name}) is already assigned and cannot be assigned again.`
-                  : blocked === 'Out of stock'
-                    ? `${lineNo} (${name}) is out of stock.`
-                    : blocked === 'Unserviceable'
-                      ? `${lineNo} (${name}) is unserviceable and cannot be assigned until it is marked serviceable again.`
-                      : `${lineNo} (${name}) is currently ${blocked.toLowerCase()} and cannot be assigned.`,
-            }
+  let pickedFromHolder: string | null = null
+
+  // Batch ID lookups once (was 2× findUnique per line, serial).
+  const lineIds = [...new Set(rawLines.map((l) => l.assetId?.trim()).filter(Boolean) as string[])]
+  const [batchAssets, batchStocks] = lineIds.length > 0
+    ? await Promise.all([
+        prisma.asset.findMany({
+          where: { id: { in: lineIds } },
+          select: {
+            id: true,
+            article: true,
+            description: true,
+            unit_cost: true,
+            total_cost: true,
+            status: true,
+            quantity: true,
+            assigned_to: true,
+            end_user: true,
+            location: true,
+            condition: true,
+          },
+        }),
+        prisma.inventoryItem.findMany({
+          where: { id: { in: lineIds } },
+          select: {
+            id: true,
+            item_name: true,
+            quantity: true,
+            unit_cost: true,
+            location: true,
+          },
+        }),
+      ])
+    : [[], []]
+  const assetById = new Map(batchAssets.map((a) => [a.id, a]))
+  const stockById = new Map(batchStocks.map((s) => [s.id, s]))
+
+  // Return requests are quantity-limited to the pieces this employee actually
+  // holds for the asset (registry assignment, per-piece claims, or a legacy
+  // issuance doc — the same view as the employee's Assigned page).
+  const returnHeldById =
+    requestType === 'return'
+      ? await getHeldAssetQuantities(employeeId).catch(
+          () => new Map<string, number>()
+        )
+      : new Map<string, number>()
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i]
+    const lineNo = `Item ${i + 1}`
+    const lineAssetId = line.assetId?.trim() || null
+    let lineDesc = line.description?.trim() ?? ''
+    let kind: 'asset' | 'stock' | null = null
+    let onHand = 0
+    let snapCost: number | null = null
+    let stockName: string | null = null
+    let assetRow: (typeof batchAssets)[number] | null = null
+
+    if (requestType === 'new_assignment' && !lineDesc)
+      return { error: `${lineNo}: describe the item needed.` }
+
+    if (lineAssetId) {
+      assetRow = assetById.get(lineAssetId) ?? null
+      const stock = stockById.get(lineAssetId) ?? null
+      if (!assetRow && !stock)
+        return { error: `${lineNo}: selected item no longer exists.` }
+      kind = assetRow ? 'asset' : 'stock'
+      onHand = stock?.quantity ?? 0
+      stockName = stock?.item_name ?? null
+
+      if (requestType === 'disposal' && !assetRow)
+        return { error: `${lineNo}: select a registered asset to dispose.` }
+
+      if (requestType === 'return') {
+        if (!assetRow)
+          return { error: `${lineNo}: select a registered asset to return.` }
+        if (!returnHeldById.has(lineAssetId))
+          return {
+            error: `${lineNo}: this asset is not currently in the employee's custody.`,
+          }
+      }
+
+      if (requestType === 'new_assignment' && assetRow) {
+        const blocked = assetOptionDisabledReason({
+          source: 'asset',
+          status: assetRow.status,
+          quantity: assetRow.quantity,
+          assigned_to: assetRow.assigned_to,
+          condition: assetRow.condition,
+        })
+        if (blocked) {
+          const name = assetRow.article ?? assetRow.description ?? 'Selected asset'
+          return {
+            error:
+              blocked === 'Already assigned'
+                ? `${lineNo} (${name}) is already assigned and cannot be assigned again.`
+                : blocked === 'Out of stock'
+                  ? `${lineNo} (${name}) is out of stock.`
+                  : blocked === 'Unserviceable'
+                    ? `${lineNo} (${name}) is unserviceable and cannot be assigned until it is marked serviceable again.`
+                    : `${lineNo} (${name}) is currently ${blocked.toLowerCase()} and cannot be assigned.`,
           }
         }
-        const rawCost = asset
-          ? (asset.unit_cost ?? asset.total_cost)
-          : stock?.unit_cost
-        const n = rawCost != null ? Number(rawCost) : NaN
-        snapCost = Number.isFinite(n) && n >= 0 ? n : null
       }
-      let qty = 1
-      if (kind === 'stock') {
-        qty = Math.floor(Number(line.quantity) || 0)
-        if (!Number.isInteger(qty) || qty < 1)
-          return { error: `${lineNo}: enter a quantity of at least 1.` }
-        if (onHand <= 0)
-          return {
-            error: `${lineNo}: ${stockName ?? 'this stock item'} is out of stock.`,
+
+      // A line without a description falls back to the item's own name so
+      // transfer / repair / disposal lines still read sensibly on the QR.
+      if (!lineDesc) {
+        lineDesc = assetRow
+          ? [assetRow.article, assetRow.description]
+              .filter(Boolean)
+              .join(' — ')
+              .slice(0, 120)
+          : stockName ?? ''
+      }
+
+      if (requestType === 'transfer' && i === 0) {
+        // Previous holder before this transfer: assigned employee → end_user.
+        pickedFromHolder = assetRow?.end_user?.trim() || null
+        if (assetRow?.assigned_to) {
+          try {
+            const holderProfile = await prisma.profile.findUnique({
+              where: { id: assetRow.assigned_to },
+              select: { full_name: true },
+            })
+            if (holderProfile?.full_name?.trim())
+              pickedFromHolder = holderProfile.full_name.trim()
+          } catch {
+            // best-effort only
           }
-        if (qty > onHand)
-          return { error: `${lineNo}: only ${onHand} on hand for this stock item.` }
+        } else if (stock) {
+          pickedFromHolder = stock.location?.trim()
+            ? `PGSO stock — ${stock.location.trim()}`
+            : 'PGSO stock'
+        }
       }
-      validLines.push({ assetId: lineAssetId, kind, description: lineDesc, quantity: qty, unitCost: snapCost })
+
+      const rawCost = assetRow
+        ? (assetRow.unit_cost ?? assetRow.total_cost)
+        : stock?.unit_cost
+      const n = rawCost != null ? Number(rawCost) : NaN
+      snapCost = Number.isFinite(n) && n >= 0 ? n : null
+    } else if (requestType !== 'new_assignment') {
+      return {
+        error:
+          requestType === 'transfer'
+            ? 'Select the item to transfer.'
+            : requestType === 'repair'
+              ? 'Select the item needing repair.'
+              : requestType === 'return'
+                ? 'Select the item to return.'
+                : 'Select a registered asset to dispose.',
+      }
     }
-    if (validLines.length === 0) return { error: 'Add at least one item.' }
+
+    let qty = 1
+    if (requestType === 'return') {
+      qty = Math.floor(Number(line.quantity) || 0)
+      if (!Number.isInteger(qty) || qty < 1)
+        return { error: `${lineNo}: enter a return quantity of at least 1.` }
+      const held = lineAssetId ? returnHeldById.get(lineAssetId) ?? 1 : 1
+      if (qty > held)
+        return {
+          error: `${lineNo}: only ${held} unit${held === 1 ? '' : 's'} can be returned.`,
+        }
+    } else if (kind === 'stock') {
+      qty = Math.floor(Number(line.quantity) || 0)
+      if (!Number.isInteger(qty) || qty < 1)
+        return { error: `${lineNo}: enter a quantity of at least 1.` }
+      if (onHand <= 0)
+        return {
+          error: `${lineNo}: ${stockName ?? 'this stock item'} is out of stock.`,
+        }
+      if (qty > onHand)
+        return { error: `${lineNo}: only ${onHand} on hand for this stock item.` }
+    }
+    validLines.push({ assetId: lineAssetId, kind, description: lineDesc, quantity: qty, unitCost: snapCost })
   }
+  if (requestType === 'new_assignment' && validLines.length === 0)
+    return { error: 'Add at least one item.' }
+
+  // One request is either assets or stock — never a mix. The employee form
+  // locks the pool with its Asset/Stock tab; this is the server-side guard.
+  if (requestType === 'new_assignment') {
+    const kinds = new Set(
+      validLines.map((l) => l.kind).filter((k): k is 'asset' | 'stock' => !!k)
+    )
+    if (kinds.size > 1)
+      return {
+        error:
+          'A request can contain assets or stock items, not both. Choose one item type and try again.',
+      }
+  }
+
+  const itemSummary = validLines
+    .filter((l) => l.description)
+    .map((l) => (l.quantity > 1 ? `${l.description} (Qty: ${l.quantity})` : l.description))
+    .join('\n')
 
   let description: string
   if (requestType === 'transfer') {
-    // Every delivered item is an asset; "stock" is just its quantity on hand.
-    // Transfers accept an assets-table row or an inventory (stock) lot.
-    if (!assetId || !pickedKind)
-      return { error: 'Select the item to transfer.' }
     if (!transferTo) return { error: 'Enter who the item transfers to.' }
-    if (pickedKind === 'stock') {
-      if (!Number.isInteger(quantity) || quantity < 1)
-        return { error: 'Enter a quantity of at least 1.' }
-      if (stockOnHand <= 0) return { error: 'This stock item is out of stock.' }
-      if (quantity > stockOnHand)
-        return { error: `Only ${stockOnHand} on hand for this stock item.` }
-    }
     description =
       `Transfer to ${transferTo}` +
       (newLocation ? ` — ${newLocation}` : '') +
       (pickedFromHolder ? `\nFrom: ${pickedFromHolder}` : '') +
-      (pickedKind === 'stock' ? `\nQty: ${quantity}` : '') +
+      (itemSummary ? `\nItems:\n${itemSummary}` : '') +
       `\n${reason}`
   } else if (requestType === 'repair') {
-    if (!assetId || !pickedKind)
-      return { error: 'Select the item needing repair.' }
     description = `Repair needed\n${reason}`
   } else if (requestType === 'disposal') {
-    if (!assetId || pickedKind !== 'asset')
-      return { error: 'Select a registered asset to dispose.' }
     description = `Disposal requested\n${reason}`
+  } else if (requestType === 'return') {
+    description = `Return requested\n${reason}`
   } else {
-    const summary = validLines
-      .map((l) => (l.quantity > 1 ? `${l.description} (Qty: ${l.quantity})` : l.description))
-      .join('\n')
-    description = `${summary}\n${reason}`
+    description = `${itemSummary}\n${reason}`
   }
 
   let createdId: string | null = null
@@ -947,11 +1123,8 @@ export async function createRequest(
       return { error: 'Only active employees can file requests.' }
 
     // First picked item stays on requests.asset_id for backward compatibility
-    // (transfer / repair / legacy approval paths read it directly).
-    const firstPicked =
-      requestType === 'new_assignment'
-        ? (validLines.find((l) => l.assetId)?.assetId ?? null)
-        : assetId
+    // (legacy readers still fall back to it when the lines are missing).
+    const firstPicked = validLines.find((l) => l.assetId)?.assetId ?? assetId
     const { randomUUID } = await import('crypto')
     const created = await prisma.request.create({
       data: {
@@ -965,8 +1138,10 @@ export async function createRequest(
       select: { id: true },
     })
     createdId = created.id
-    if (requestType === 'new_assignment' && validLines.length > 0) {
+    if (validLines.length > 0) {
       // One transaction (was serial per-line INSERTs awaiting one by one).
+      // All request types now persist their item lines so approvals can act
+      // on every item; legacy single-item rows still synthesize one line.
       await prisma.$transaction(
         validLines.map((l) =>
           prisma.$executeRaw`
@@ -1192,13 +1367,19 @@ export async function setRequestStatus(
       }
     }
 
-    // New assignments must go through the shared issuance evaluation
-    // (issuance check → ₱50k PAR/ICS → sign → assign) so the accountability
-    // document can never be skipped. Use "Evaluate & approve".
-    if (current.request_type === 'new_assignment' && status === 'approved') {
+    // New assignments and asset transfers must go through the shared issuance
+    // evaluation (issuance check → ₱50k PAR/ICS → sign → assign/transfer) so
+    // the accountability document can never be skipped.
+    if (
+      (current.request_type === 'new_assignment' ||
+        current.request_type === 'transfer') &&
+      status === 'approved'
+    ) {
       return {
         error:
-          'New assignments require issuance evaluation — use “Evaluate & approve” to check issuance, prepare the PAR/ICS, and assign.',
+          current.request_type === 'transfer'
+            ? 'Transfers require issuance evaluation — use “Evaluate” to prepare the PAR/ICS, record the transfer, and close the request.'
+            : 'New assignments require issuance evaluation — use “Evaluate” to check issuance, prepare the PAR/ICS, and assign.',
       }
     }
 
@@ -1207,7 +1388,9 @@ export async function setRequestStatus(
     // "Complete" click. New assignments never reach here (they go through the
     // issuance evaluation above), and rejections stay rejected.
     const finalStatusForRequest: RequestStatus =
-      status === 'approved' && current.request_type !== 'new_assignment'
+      status === 'approved' &&
+      current.request_type !== 'new_assignment' &&
+      current.request_type !== 'transfer'
         ? 'completed'
         : status
     finalStatus = finalStatusForRequest
@@ -1223,117 +1406,222 @@ export async function setRequestStatus(
       },
     })
 
-    // Approving executes the transfer / assignment / repair.
-    if (status === 'approved' && current.asset_id) {
+    // Approving executes the transfer / assignment / repair. Every line is
+    // acted on so a multi-item request moves / disposes / repairs all of its
+    // items in one step. Legacy rows without stored lines fall back to the
+    // single requests.asset_id.
+    if (status === 'approved') {
+      const storedLines =
+        (await listRequestLines([current.id])).get(current.id) ?? []
+      const effectLines: RequestLine[] =
+        storedLines.length > 0
+          ? storedLines
+          : current.asset_id
+            ? [
+                {
+                  id: '',
+                  asset_id: current.asset_id,
+                  description: '',
+                  quantity: await parseQtyLine(current.description),
+                  unit_cost: null,
+                },
+              ]
+            : []
+
       if (current.request_type === 'transfer') {
         const { transferTo, newLocation } = parseTransferLine(
           current.description
         )
-        const asset = await prisma.asset.findUnique({
-          where: { id: current.asset_id },
-          select: { id: true },
-        })
-        if (asset) {
-          await prisma.asset.update({
-            where: { id: current.asset_id },
-            data: {
-              ...(transferTo ? { end_user: transferTo } : {}),
-              ...(newLocation ? { location: newLocation } : {}),
-            },
+        for (const line of effectLines) {
+          if (!line.asset_id) continue
+          const asset = await prisma.asset.findUnique({
+            where: { id: line.asset_id },
+            select: { id: true },
           })
-        } else {
-          // Stock (inventory) lot — transfer means issuing the requested
-          // quantity out of stock (same convention as new assignments).
-          const stock = await prisma.inventoryItem.findUnique({
-            where: { id: current.asset_id },
-            select: { quantity: true },
-          })
-          if (stock) {
-            const qty = Math.min(
-              await parseQtyLine(current.description),
-              stock.quantity
-            )
-            await prisma.inventoryItem.update({
-              where: { id: current.asset_id },
-              data: { quantity: stock.quantity - qty },
+          if (asset) {
+            await prisma.asset.update({
+              where: { id: line.asset_id },
+              data: {
+                ...(transferTo ? { end_user: transferTo } : {}),
+                ...(newLocation ? { location: newLocation } : {}),
+              },
             })
+          } else {
+            // Stock (inventory) lot — transfer means issuing the requested
+            // quantity out of stock (same convention as new assignments).
+            const stock = await prisma.inventoryItem.findUnique({
+              where: { id: line.asset_id },
+              select: { quantity: true },
+            })
+            if (stock) {
+              const qty = Math.min(line.quantity ?? 1, stock.quantity)
+              await prisma.inventoryItem.update({
+                where: { id: line.asset_id },
+                data: { quantity: stock.quantity - qty },
+              })
+            }
           }
         }
       } else if (current.request_type === 'disposal') {
-        // Disposal retires the asset: it leaves the custodian's hands and is
-        // marked retired (the canonical registry status for an asset that is
+        // Disposal disposes the asset: it leaves the custodian's hands and is
+        // marked disposed (the canonical registry status for an asset that is
         // no longer issuable). The request row stays as the audit trail for
         // the disposal report.
-        await prisma.asset
-          .update({
-            where: { id: current.asset_id },
-            data: {
-              status: 'retired',
-              assigned_to: null,
-            },
-          })
-          .catch(() => null)
+        for (const line of effectLines) {
+          if (!line.asset_id) continue
+          await prisma.asset
+            .update({
+              where: { id: line.asset_id },
+              data: {
+                status: 'disposed',
+                condition: 'unserviceable',
+                assigned_to: null,
+              },
+            })
+            .catch(() => null)
+        }
+      } else if (current.request_type === 'return') {
+        // Return gives the item(s) back to PGSO: release the assigned piece(s),
+        // restore the lot quantity, and put the asset back in the available
+        // pool so it can be issued again.
+        for (const line of effectLines) {
+          const assetId = line.asset_id
+          if (!assetId) continue
+          const qty = Math.max(1, Math.floor(line.quantity ?? 1))
+          await prisma
+            .$transaction(async (tx) => {
+              const asset = await tx.asset.findUnique({
+                where: { id: assetId },
+                select: { id: true, quantity: true, status: true },
+              })
+              if (!asset) return
+              const units = await tx.assetUnit.findMany({
+                where: {
+                  asset_id: assetId,
+                  assigned_to: current.employee_id,
+                  status: 'assigned',
+                },
+                orderBy: { assigned_at: 'asc' },
+                take: qty,
+                select: { id: true },
+              })
+              if (units.length > 0) {
+                await tx.assetUnit.updateMany({
+                  where: { id: { in: units.map((u) => u.id) } },
+                  data: {
+                    status: 'available',
+                    assigned_to: null,
+                    assigned_at: null,
+                    issuance_id: null,
+                  },
+                })
+              }
+              // Legacy assets without piece records still return their lot
+              // quantity; recorded pieces return exactly what was released.
+              const released = units.length > 0 ? units.length : qty
+              // Any piece still assigned to anyone keeps the asset in custody;
+              // only an asset with no assigned pieces returns to the pool.
+              const stillAssigned = await tx.assetUnit.count({
+                where: { asset_id: assetId, status: 'assigned' },
+              })
+              const clearHolder = stillAssigned === 0
+              await tx.asset.update({
+                where: { id: assetId },
+                data: {
+                  ...(asset.quantity != null
+                    ? { quantity: { increment: released } }
+                    : {}),
+                  ...(clearHolder
+                    ? {
+                        assigned_to: null,
+                        end_user: null,
+                        ...(isDisposedAssetStatus(asset.status)
+                          ? {}
+                          : { status: 'available' }),
+                      }
+                    : {}),
+                },
+              })
+            })
+            .catch(() => null)
+        }
       } else if (current.request_type === 'new_assignment') {
+        // Unreachable through this action (approval is blocked above and runs
+        // through the issuance evaluation), kept as a safety net for legacy
+        // rows that already reached `approved`.
         const employee = await prisma.profile.findUnique({
           where: { id: current.employee_id },
           select: { full_name: true },
         })
-        const asset = await prisma.asset.findUnique({
-          where: { id: current.asset_id },
-          select: { id: true },
-        })
-        if (asset) {
-          await prisma.asset.update({
-            where: { id: current.asset_id },
-            data: {
-              assigned_to: current.employee_id,
-              ...(employee?.full_name ? { end_user: employee.full_name } : {}),
-            },
+        for (const line of effectLines) {
+          if (!line.asset_id) continue
+          const asset = await prisma.asset.findUnique({
+            where: { id: line.asset_id },
+            select: { id: true },
           })
-        } else {
-          // Stock (inventory) pick — issue the requested quantity.
-          const stock = await prisma.inventoryItem.findUnique({
-            where: { id: current.asset_id },
-            select: { quantity: true },
-          })
-          if (stock) {
-            const qty = Math.min(
-              await parseQtyLine(current.description),
-              stock.quantity
-            )
-            await prisma.inventoryItem.update({
-              where: { id: current.asset_id },
-              data: { quantity: stock.quantity - qty },
+          if (asset) {
+            await prisma.asset.update({
+              where: { id: line.asset_id },
+              data: {
+                assigned_to: current.employee_id,
+                ...(employee?.full_name ? { end_user: employee.full_name } : {}),
+              },
             })
+          } else {
+            // Stock (inventory) pick — issue the requested quantity.
+            const stock = await prisma.inventoryItem.findUnique({
+              where: { id: line.asset_id },
+              select: { quantity: true },
+            })
+            if (stock) {
+              const qty = Math.min(line.quantity ?? 1, stock.quantity)
+              await prisma.inventoryItem.update({
+                where: { id: line.asset_id },
+                data: { quantity: stock.quantity - qty },
+              })
+            }
           }
         }
       } else if (current.request_type === 'repair') {
-        const [asset, stock] = await Promise.all([
-          prisma.asset.findUnique({
-            where: { id: current.asset_id },
-            select: { id: true },
-          }),
-          prisma.inventoryItem.findUnique({
-            where: { id: current.asset_id },
-            select: { id: true },
-          }),
-        ])
-        if (asset || stock) {
-          const repairDesc = parseRepairDescription(current.description)
-          // Owner = the personnel the employee sent the request TO
-          // (recipient_id), so the ticket lands in their repairs queue —
-          // not whoever happened to click Approve. Falls back to the
-          // approver only for legacy recipient-less requests.
-          const ticketOwnerId = current.recipient_id ?? actingUser?.id ?? null
+        const repairDesc = parseRepairDescription(current.description)
+        // Owner = the personnel the employee sent the request TO
+        // (recipient_id), so the ticket lands in their repairs queue —
+        // not whoever happened to click Approve. Falls back to the
+        // approver only for legacy recipient-less requests.
+        const ticketOwnerId = current.recipient_id ?? actingUser?.id ?? null
+        for (const line of effectLines) {
+          if (!line.asset_id) continue
+          const [asset, stock] = await Promise.all([
+            prisma.asset.findUnique({
+              where: { id: line.asset_id },
+              select: { id: true, status: true },
+            }),
+            prisma.inventoryItem.findUnique({
+              where: { id: line.asset_id },
+              select: { id: true },
+            }),
+          ])
+          if (!asset && !stock) continue
+          // An employee repair request puts the item out of service while the
+          // ticket is open: Maintenance + Unserviceable. Disposed records stay
+          // terminal (never resurrected by a stray repair request).
+          if (asset && !isDisposedAssetStatus(asset.status)) {
+            await prisma.asset
+              .update({
+                where: { id: line.asset_id },
+                data: { status: 'maintenance', condition: 'unserviceable' },
+              })
+              .catch(() => null)
+          }
           try {
             const { randomUUID } = await import('crypto')
             await prisma.$executeRaw`
               INSERT INTO repairs (id, asset_id, reported_by, repair_date, description, status, created_by)
-              VALUES (${randomUUID()}::uuid, ${current.asset_id}::uuid, ${current.employee_id}::uuid, NOW()::date, ${repairDesc}, 'pending', ${ticketOwnerId}::uuid)`
+              VALUES (${randomUUID()}::uuid, ${line.asset_id}::uuid, ${current.employee_id}::uuid, NOW()::date, ${repairDesc}, 'pending', ${ticketOwnerId}::uuid)`
           } catch {
             await prisma.repair.create({
               data: {
-                asset_id: current.asset_id,
+                asset_id: line.asset_id,
                 reported_by: current.employee_id,
                 repair_date: new Date(),
                 description: repairDesc,
@@ -1378,14 +1666,17 @@ export async function setRequestStatus(
   await bustRequestCache()
   revalidatePath('/personnel/requests')
   revalidatePath('/personnel/repairs')
+  revalidatePath('/personnel/assets')
+  revalidatePath('/super-admin/assets')
   return { success: true }
 }
 
-// ─── Completed-request QR ────────────────────────────────────────────────────
-// Every request that reaches `completed` (transfer / assignment / repair /
-// stock replenishment, asset or stock lot) gets a scannable QR record so
-// personnel, the employee, and the admin can verify that transaction.
-// Sanitized on purpose: identity + item + dates only — never costs.
+// ─── Request QR ──────────────────────────────────────────────────────────────
+// Every request (pending / approved / completed / rejected — transfer,
+// assignment, repair, disposal, or stock replenishment) has a scannable QR
+// record so personnel, the employee, and the admin can verify it. The QR is
+// scoped: employees see only their own / incoming requests, staff see all.
+// Sanitized on purpose: identity + item + status + dates only — never costs.
 
 export interface CompletedRequestQrLine {
   description: string
@@ -1400,6 +1691,7 @@ export interface CompletedRequestQr {
   meta?: {
     ref: string
     request_type: string
+    status: string
     employee_name: string
     recipient_name: string | null
     asset_label: string | null
@@ -1430,8 +1722,28 @@ export async function getCompletedRequestQr(
       where: { id: requestId },
     })
     if (!current) return { error: 'Request not found.' }
-    if ((current.status ?? 'pending') !== 'completed')
-      return { error: 'QR is available only for completed requests.' }
+
+    // Scope the QR: employees may only read their own requests or transfers
+    // addressed to them; PGSO personnel and Super Admin may read the queue.
+    const viewer = await prisma.profile
+      .findUnique({
+        where: { id: user.id },
+        select: { role: true, full_name: true },
+      })
+      .catch(() => null)
+    const canViewAll =
+      viewer?.role === 'pgso_personnel' || viewer?.role === 'super_admin'
+    const addressedToViewer =
+      current.recipient_id === user.id ||
+      (current.request_type === 'transfer' &&
+        isTransferTo(current.description ?? '', viewer?.full_name ?? ''))
+    if (
+      !canViewAll &&
+      current.employee_id !== user.id &&
+      !addressedToViewer
+    ) {
+      return { error: 'You can only view QR records for your own requests.' }
+    }
 
     const [profiles, labels] = await Promise.all([
       prisma.profile.findMany({ select: { id: true, full_name: true } }),
@@ -1501,7 +1813,7 @@ export async function getCompletedRequestQr(
       lines: qrLines,
       requested: current.date_requested?.toISOString() ?? null,
       resolved: current.date_resolved?.toISOString() ?? null,
-      status: 'completed',
+      status: current.status ?? 'pending',
     })
     const dataUrl = await generateQrDataUrl(payload)
     if (!dataUrl) return { error: 'Failed to generate the QR. Please try again.' }
@@ -1512,6 +1824,7 @@ export async function getCompletedRequestQr(
       meta: {
         ref,
         request_type: current.request_type,
+        status: current.status ?? 'pending',
         employee_name,
         recipient_name,
         asset_label,

@@ -75,8 +75,8 @@ export async function GET(
       return json(tag);
     }
 
-    // Stock QR tags use `/personnel/assets/stock/{id}` — same UUID space,
-    // different table. Try inventory before giving up.
+    // Stock QR tags use `/personnel/stocks/{id}` (new tags) or the legacy
+    // `/personnel/assets/stock/{id}` — same UUID space, different table. Try inventory before giving up.
     const stock = await prisma.inventoryItem.findUnique({
       where: { id },
       select: {

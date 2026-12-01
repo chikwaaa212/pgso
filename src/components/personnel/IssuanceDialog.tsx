@@ -33,19 +33,39 @@ import {
 } from "@/app/personnel/issuances/actions";
 import {
   CheckCircle2,
+  ChevronLeft,
   ChevronRight,
   ClipboardCheck,
   FileText,
+  Package,
   PackageOpen,
   UserRound,
   AlertTriangle,
+  ArrowRight,
+  BadgeCheck,
+  Info,
+  Lock,
+  X,
 } from "lucide-react";
 import {
   ISSUANCE_THRESHOLD,
   formatPeso,
-  resolveDocType,
+  resolveIssuanceDocType,
+  type IssuanceDocType,
 } from "@/lib/issuance-rules";
 import { cn } from "@/lib/utils";
+
+/** Two-letter avatar initials ("Ms. dis m gris" → "MD"). */
+function initialsOf(name: string) {
+  return (
+    name
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => part[0]?.toUpperCase() ?? "")
+      .join("") || "?"
+  );
+}
 
 function Field({
   label,
@@ -184,6 +204,8 @@ function clampQuantity(value: string, max: number): string {
 
 export interface IssuanceRequestLinePrefill {
   asset_id: string | null;
+  /** Asset registry row vs stock lot — set by the request reader. */
+  kind?: "asset" | "stock" | null;
   quantity: number;
   unit_cost: number | null;
   description: string;
@@ -194,12 +216,19 @@ export interface IssuanceRequestPrefill {
   employee_id: string;
   employee_name: string;
   asset_id: string | null;
+  /** `transfer` requests default their purpose to the transfer message and
+   *  preselect the destination employee. */
+  request_type?: string;
+  transfer_to?: string | null;
+  new_location?: string | null;
   lines?: IssuanceRequestLinePrefill[];
 }
 
 interface EvalRow {
   key: number;
   itemId: string;
+  /** Asset registry item vs stock/inventory lot. The picker filters to this. */
+  kind: "asset" | "stock";
   quantity: string;
   override: string;
   lineDesc: string;
@@ -210,12 +239,19 @@ interface EvalRow {
 
 function initialRows(
   request: IssuanceRequestPrefill | null | undefined,
-  presetAssetId: string | null | undefined
+  presetAssetId: string | null | undefined,
+  lockedKind?: "asset" | "stock"
 ): EvalRow[] {
   if (request?.lines && request.lines.length > 0) {
     return request.lines.map((l, i) => ({
       key: i + 1,
       itemId: l.asset_id ?? "",
+      kind:
+        l.kind === "stock"
+          ? ("stock" as const)
+          : l.kind === "asset"
+            ? ("asset" as const)
+            : (lockedKind ?? ("asset" as const)),
       quantity: String(Math.max(1, Math.floor(Number(l.quantity) || 1))),
       override: "",
       lineDesc: l.description ?? "",
@@ -226,6 +262,7 @@ function initialRows(
     {
       key: 1,
       itemId: request?.asset_id ?? presetAssetId ?? "",
+      kind: lockedKind ?? ("asset" as const),
       quantity: "1",
       override: "",
       lineDesc: "",
@@ -259,9 +296,11 @@ export function IssuanceEvaluateDialog({
   mode,
   request,
   presetAssetId,
+  lockedKind,
   onSuccess,
   onOptimisticSubmit,
   onFailure,
+  onReject,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -269,6 +308,11 @@ export function IssuanceEvaluateDialog({
   request?: IssuanceRequestPrefill | null;
   /** Pre-select this asset/stock (e.g. from the Assets row). */
   presetAssetId?: string | null;
+  /**
+   * When opened from the Assets or Stocks page, fix the item type to that
+   * page so the operator never has to pick between asset and stock.
+   */
+  lockedKind?: "asset" | "stock";
   onSuccess?: () => void;
   /**
    * Fired the moment the user confirms (before the server answers) so the
@@ -277,6 +321,9 @@ export function IssuanceEvaluateDialog({
    */
   onOptimisticSubmit?: (lines: IssuanceOptimisticLine[]) => void;
   onFailure?: () => void;
+  /** Request approvals offer a Reject choice in the footer. The owning page
+   *  opens its remarks dialog and rejects without touching item assignment. */
+  onReject?: () => void;
 }) {
   const now = new Date();
   const today = formatLocalDate(now);
@@ -284,25 +331,88 @@ export function IssuanceEvaluateDialog({
   const [items, setItems] = useState<IssuanceAssetOption[]>([]);
   const [optionsError, setOptionsError] = useState("");
 
+  /**
+   * Asset transfers still produce a PAR/ICS, but the document records where
+   * the item is going. The destination comes from the request's
+   * machine-readable first line (passed in by the requests page).
+   */
+  const transferPrefill =
+    request?.request_type === "transfer"
+      ? {
+          name: request.transfer_to?.trim() ?? "",
+          location: request.new_location?.trim() ?? "",
+        }
+      : null;
+  /** Transfers and new assignments are evaluated (issuance check → PAR/ICS →
+   *  sign → record), never approved in one click — keep the wording aligned. */
+  const isTransferRequest = request?.request_type === "transfer";
+
   // Fresh mount per opening (parents render conditionally with a key), so
   // prop-derived initializers below run with the correct request/preset.
   const [employeeId, setEmployeeId] = useState(request?.employee_id ?? "");
+  /**
+   * A request is either entirely asset or entirely stock. When every stored
+   * line agrees, lock the picker to that kind so evaluation cannot turn a
+   * stock request into an asset issuance (or the reverse).
+   */
+  const requestKindLock = (() => {
+    const kinds = new Set(
+      (request?.lines ?? [])
+        .map((l) => l.kind)
+        .filter((k): k is "asset" | "stock" => k === "asset" || k === "stock")
+    );
+    return kinds.size === 1 ? [...kinds][0] : undefined;
+  })();
+  const rowKindLock = lockedKind ?? requestKindLock;
   // Multi-line approval rows (direct mode always keeps exactly one).
   const [rows, setRows] = useState<EvalRow[]>(() =>
-    initialRows(request, presetAssetId)
+    initialRows(request, presetAssetId, rowKindLock)
   );
   const [rowSeq, setRowSeq] = useState(
-    () => initialRows(request, presetAssetId).length + 1
+    () => initialRows(request, presetAssetId, rowKindLock).length + 1
   );
   const [isForIssuance, setIsForIssuance] = useState(true);
-  const [entity, setEntity] = useState("");
+  /** Explicit operator choice; null = use the ₱50k total-value suggestion.
+   *  Stock-only issuances always resolve to RIS and cannot be overridden. */
+  const [docTypeChoice, setDocTypeChoice] = useState<"PAR" | "ICS" | null>(null);
+  const [entity, setEntity] = useState("PROVINCE OF DAVAO ORIENTAL");
   const [fundCluster, setFundCluster] = useState("");
+  // RIS header fields (stock issuances).
+  const [division, setDivision] = useState("");
+  const [fppCode, setFppCode] = useState("");
+  const [office, setOffice] = useState("PGSO");
   const [docNo, setDocNo] = useState("");
   const [docDate, setDocDate] = useState(today);
   const [description, setDescription] = useState("");
   const [propertyNo, setPropertyNo] = useState("");
   const [inventoryItemNo, setInventoryItemNo] = useState("");
   const [estUsefulLife, setEstUsefulLife] = useState("");
+  const [dateAcquired, setDateAcquired] = useState("");
+  // PAR supplier block + purpose, printed on the official template.
+  const [supplier, setSupplier] = useState("");
+  const [invoiceNo, setInvoiceNo] = useState("");
+  const [invoiceDate, setInvoiceDate] = useState("");
+  const [poNo, setPoNo] = useState("");
+  const [poDate, setPoDate] = useState("");
+  const [prNo, setPrNo] = useState("");
+  const [prDate, setPrDate] = useState("");
+  const [dvNo, setDvNo] = useState("");
+  const [cafoaNo, setCafoaNo] = useState("");
+  const [trackingNo, setTrackingNo] = useState("");
+  const [accountCode, setAccountCode] = useState("");
+  // Transfers start with a readable default that personnel can still edit.
+  const [purpose, setPurpose] = useState(() =>
+    transferPrefill
+      ? `For transfer${
+          transferPrefill.name ? ` to ${transferPrefill.name}` : ""
+        }${
+          transferPrefill.location ? ` — ${transferPrefill.location}` : ""
+        }.`
+      : ""
+  );
+  const [governor, setGovernor] = useState("");
+  const [receivedDate, setReceivedDate] = useState(today);
+  const [issuedDate, setIssuedDate] = useState(today);
   const [fromName, setFromName] = useState("");
   const [fromPosition, setFromPosition] = useState("");
   const [toPosition, setToPosition] = useState("");
@@ -311,8 +421,16 @@ export function IssuanceEvaluateDialog({
   const [remarks, setRemarks] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  /**
+   * Direct assignment is a four-step wizard — receiving, items, document
+   * choice, then the accountability sheet — so a non-technical operator sees
+   * one small decision at a time instead of every field at once.
+   */
+  const [step, setStep] = useState(1);
 
-  const multi = mode === "approve-request" && rows.length > 1;
+  // Multi-line mode applies to BOTH entry paths: a direct assignment can cover
+  // several items and they all print on one PAR/ICS, exactly like an approval.
+  const multi = rows.length > 1;
 
   const loadOptions = useCallback(() => {
     // Kick off asynchronously so the effect body never calls setState
@@ -324,13 +442,15 @@ export function IssuanceEvaluateDialog({
       })
       .then((opts) => {
         setEmployees(opts.employees);
-        // Guard against duplicate ids from any source list: duplicate select
-        // keys/values are unsupported and can drop or double rows.
+        // Guard against duplicate options: the same lot can be offered as an
+        // Asset and as a Stock (super-admin full ledger), so uniqueness is per
+        // (kind, id) — never per id alone.
         const seenIds = new Set<string>();
         setItems(
           opts.items.filter((it) => {
-            if (seenIds.has(it.id)) return false;
-            seenIds.add(it.id);
+            const key = `${it.kind}:${it.id}`;
+            if (seenIds.has(key)) return false;
+            seenIds.add(key);
             return true;
           })
         );
@@ -375,6 +495,23 @@ export function IssuanceEvaluateDialog({
     setToPosition(guess);
   }
 
+  // Transfer destination: once the employee list arrives, default the
+  // receiving employee to the person named on the request. Never override a
+  // receiver the operator already changed.
+  useEffect(() => {
+    if (!open || !transferPrefill?.name || employees.length === 0) return;
+    const wanted = transferPrefill.name.trim().toLowerCase();
+    const match = employees.find(
+      (e) => e.full_name.trim().toLowerCase() === wanted
+    );
+    if (!match) return;
+    /* eslint-disable react-hooks/set-state-in-effect -- preselect on load */
+    setEmployeeId((cur) =>
+      cur && cur !== request?.employee_id ? cur : match.id
+    );
+    /* eslint-enable react-hooks/set-state-in-effect */
+  }, [open, employees, transferPrefill?.name, request?.employee_id]);
+
   function updateRow(key: number, patch: Partial<EvalRow>) {
     setRows((prev) =>
       prev.map((r) => (r.key === key ? { ...r, ...patch } : r))
@@ -384,7 +521,15 @@ export function IssuanceEvaluateDialog({
   function addRow() {
     setRows((prev) => [
       ...prev,
-      { key: rowSeq, itemId: "", quantity: "1", override: "", lineDesc: "", snapshotUnitCost: null },
+      {
+        key: rowSeq,
+        itemId: "",
+        kind: rowKindLock ?? "asset",
+        quantity: "1",
+        override: "",
+        lineDesc: "",
+        snapshotUnitCost: null,
+      },
     ]);
     setRowSeq((s) => s + 1);
   }
@@ -407,7 +552,7 @@ export function IssuanceEvaluateDialog({
     effUnit: number | null;
     needsOverride: boolean;
     lineTotal: number;
-    docType: "PAR" | "ICS";
+    docType: IssuanceDocType;
     qtyValid: boolean;
     costValid: boolean;
     /** False when the picked item is already assigned / out of stock. */
@@ -418,8 +563,14 @@ export function IssuanceEvaluateDialog({
   const calcs: RowCalc[] = useMemo(
     () =>
       rows.map((row) => {
-        const picked = items.find((i) => i.id === row.itemId) ?? null;
-        const kind = picked?.kind ?? null;
+        const picked =
+          items.find((i) => i.id === row.itemId && i.kind === row.kind) ??
+          items.find((i) => i.id === row.itemId) ??
+          null;
+        // The declared kind drives the document (a stock request is always a
+        // RIS); the picked option only supplies the item details. This keeps
+        // the evaluation honest when a stocked lot is also listed as an asset.
+        const kind = row.kind ?? picked?.kind ?? null;
         const qty = Math.max(1, Math.floor(Number(row.quantity) || 1));
         const onHand = picked?.quantity ?? 0;
         const recordedTotal =
@@ -434,12 +585,16 @@ export function IssuanceEvaluateDialog({
          *  item is no longer in the assignable options list. */
         const fallbackUnit = row.snapshotUnitCost;
         const effUnit = recordedUnit ?? overrideNum ?? fallbackUnit;
-        /** Show the override field only when the cost is truly missing:
+        /** Show the override field only when an item is picked and the cost is
+         *  truly missing:
          *  - For stock items, override is needed if there's no unit_cost.
          *  - For asset items, total_cost on record is sufficient; override is
          *    only required when both unit_cost and total_cost are absent. */
         const needsOverride =
-          recordedUnit === null && overrideNum === null && (kind === "stock" || recordedTotal === null);
+          picked !== null &&
+          recordedUnit === null &&
+          overrideNum === null &&
+          (kind === "stock" || recordedTotal === null);
         const lineTotal =
           kind === "asset"
             ? recordedTotal ?? (effUnit !== null ? effUnit * 1 : null) ?? 0
@@ -448,7 +603,19 @@ export function IssuanceEvaluateDialog({
                 ? effUnit * qty
                 : 0
               : 0;
-        const disabledReason = picked?.disabledReason ?? null;
+        // Transfers move an item its requester already holds, so the usual
+        // "Already assigned" refusal does not apply. A foreign holder or a
+        // broken item still blocks (the server re-checks both).
+        const disabledReason =
+          isTransferRequest && picked?.kind === "asset"
+            ? picked.disabledReason === "Unserviceable"
+              ? picked.disabledReason
+              : picked.assigned_to &&
+                  request?.employee_id &&
+                  picked.assigned_to !== request.employee_id
+                ? "Held by another employee"
+                : null
+            : (picked?.disabledReason ?? null);
         return {
           picked,
           kind,
@@ -460,7 +627,7 @@ export function IssuanceEvaluateDialog({
           effUnit,
           needsOverride,
           lineTotal,
-          docType: resolveDocType(lineTotal),
+          docType: resolveIssuanceDocType([kind], lineTotal),
           qtyValid:
             picked !== null &&
             (kind !== "stock" ||
@@ -470,39 +637,76 @@ export function IssuanceEvaluateDialog({
           disabledReason,
         };
       }),
-    [rows, items]
+    [rows, items, isTransferRequest, request]
   );
 
-  /** Quantity / override sit on the SAME row as the picker when shown. */
-  const showQuantity = !multi && calcs[0]?.kind === "stock";
-  const showOverride = !multi && !!calcs[0]?.needsOverride;
   const grandTotal = calcs.reduce((s, c) => s + c.lineTotal, 0);
-  // ONE document per approval: grand total decides PAR vs ICS (never per line).
-  const headerDocType = resolveDocType(grandTotal) as "PAR" | "ICS";
+  // Stock-only lines always use a RIS; otherwise the grand total suggests
+  // PAR/ICS. An explicit operator choice (PAR/ICS) wins for assets only.
+  const headerDocType = resolveIssuanceDocType(
+    calcs.map((c) => c.kind),
+    grandTotal
+  );
 
-  // Single-line (legacy) total for the direct path + old single UI.
-  const picked = !multi ? (calcs[0]?.picked ?? null) : null;
-  const singleSelected = !multi
-    ? (items.find((i) => i.id === (rows[0]?.itemId ?? "")) ?? null)
-    : null;
-  const pickedQty = calcs[0]?.onHand ?? 0;
+  // Single-line (legacy) totals used by the direct-assignment submit path.
+  const picked = calcs[0]?.picked ?? null;
   const qty = calcs[0]?.qty ?? 1;
   const total = grandTotal;
-  const docType = headerDocType;
+  const docType: IssuanceDocType =
+    headerDocType === "RIS" ? "RIS" : (docTypeChoice ?? headerDocType);
+  /** True once at least one line has a selected item (drives live totals). */
+  const hasPickedItems = calcs.some((c) => c.picked !== null);
 
   const employeeName =
     employees.find((e) => e.id === employeeId)?.full_name ??
     request?.employee_name ??
     "";
 
+  // Transfer requests move an item from the requester to a different person:
+  // the dialog shows both ends side by side so personnel can verify the move.
+  const requesterEmployee = request
+    ? (employees.find((e) => e.id === request.employee_id) ?? null)
+    : null;
+  const requesterDisplayName =
+    request?.employee_name?.trim() ||
+    requesterEmployee?.full_name?.trim() ||
+    "—";
+  const requesterDisplayPosition = [
+    requesterEmployee?.position,
+    requesterEmployee?.office,
+  ]
+    .map((s) => (s ?? "").trim())
+    .filter(Boolean)
+    .join(", ");
+  const transferToEmployee =
+    employees.find((e) => e.id === employeeId) ?? null;
+  const transferToDisplayName =
+    isTransferRequest && transferPrefill?.name?.trim()
+      ? transferPrefill.name.trim()
+      : employeeName;
+  /** A destination typed by hand has no employee account to assign to. */
+  const transferToMatchesProfile =
+    !transferPrefill?.name ||
+    (transferToEmployee?.full_name.trim().toLowerCase() ?? "") ===
+      transferPrefill.name.trim().toLowerCase();
+  const transferToDisplayPosition = transferToMatchesProfile
+    ? displayedToPosition.trim()
+    : "";
+
   const rowsValid = calcs.every(
     (c) => c.qtyValid && c.costValid && c.assignable
   );
+
+  /** Initials for the requester / recipient avatar circles. */
+  const requesterInitials = initialsOf(requesterDisplayName);
+  const recipientInitials = initialsOf(transferToDisplayName);
 
   const canSubmit =
     employeeId !== "" &&
     (isForIssuance
       ? entity.trim() !== "" &&
+        (docType !== "RIS" ||
+          (division.trim() !== "" && fppCode.trim() !== "")) &&
         docNo.trim() !== "" &&
         docDate !== "" &&
         fromName.trim() !== "" &&
@@ -513,7 +717,7 @@ export function IssuanceEvaluateDialog({
   // Footer summary — tells the operator exactly what the next click does.
   const footerHint = !employeeId
     ? "Select the receiving employee to continue."
-    : !multi && !singleSelected
+    : !calcs.some((c) => c.picked)
       ? "Select an asset or stock lot to issue."
       : !rowsValid
         ? (calcs.find((c) => c.disabledReason)?.disabledReason
@@ -521,9 +725,86 @@ export function IssuanceEvaluateDialog({
             : "Complete the item details to continue.")
         : !isForIssuance
           ? "Item stays in stock — no document, no assignment."
-          : mode === "approve-request" && remarks.trim() === ""
-            ? "Add approval remarks to finish."
-            : `${rows.length} item${rows.length > 1 ? "s" : ""} · ${docType} ${formatPeso(grandTotal)} → ${employeeName || "employee"}`;
+          : `${rows.length} item${rows.length > 1 ? "s" : ""} · ${docType} ${formatPeso(grandTotal)} → ${employeeName || "employee"}`;
+
+  // ── Wizard — every mode walks the same step rail, one screen at a time ────
+  /** The rail adapts to the path: accountability only when issuing, and the
+   *  approval remarks become their own final step on a request approval. */
+  const WIZARD_STEPS: string[] = [
+    "Receiving",
+    "Items",
+    "Document",
+    ...(isForIssuance ? ["Accountability"] : []),
+    ...(mode === "approve-request" ? ["Evaluation"] : []),
+  ];
+  /** No accountability sheet is needed when the item simply stays in stock. */
+  const lastStep = WIZARD_STEPS.length;
+  const currentStep = Math.min(step, lastStep);
+  const isLastStep = currentStep >= lastStep;
+  const approvalStep = mode === "approve-request" ? lastStep : 0;
+
+  const stepReady =
+    currentStep === 1
+      ? employeeId !== "" &&
+        (!isTransferRequest || transferToMatchesProfile)
+      : currentStep === 2
+        ? rowsValid
+        : currentStep === approvalStep
+          ? remarks.trim() !== ""
+          : currentStep === 4
+            ? entity.trim() !== "" &&
+              (docType !== "RIS" ||
+                (division.trim() !== "" && fppCode.trim() !== "")) &&
+              docNo.trim() !== "" &&
+              docDate !== "" &&
+              fromName.trim() !== ""
+            : true;
+
+  const stepHint =
+    currentStep === 1
+      ? isTransferRequest
+        ? !transferToMatchesProfile
+          ? "The transfer recipient has no employee account — reject the request or refile it with a registered recipient."
+          : `${requesterDisplayName} → ${transferToDisplayName} — continue to pick what is issued.`
+        : employeeId !== ""
+          ? `${employeeName} receives the item — continue to pick what is issued.`
+          : "Select who receives the item to continue."
+      : currentStep === 2
+        ? rowsValid
+          ? `${rows.length} item${rows.length === 1 ? "" : "s"} ready · ${formatPeso(grandTotal)}`
+          : calcs.find((c) => c.disabledReason)?.disabledReason
+            ? `${calcs.find((c) => c.disabledReason)?.disabledReason} — ${
+                mode === "approve-request"
+                  ? "reject the request instead."
+                  : "pick a substitute item."
+              }`
+            : mode === "approve-request"
+              ? "A requested item or quantity is no longer available — reject the request instead."
+              : "Pick the item and quantity to continue."
+        : currentStep === 3
+          ? isForIssuance
+            ? `A ${docType} will be prepared — next, fill in its details.`
+            : "Item stays in stock — no document and no assignment."
+          : currentStep === approvalStep
+            ? remarks.trim() !== ""
+              ? "Remarks recorded — finish the evaluation."
+              : "Add evaluation remarks to finish."
+            : currentStep === 4
+              ? stepReady
+                ? footerHint
+                : "Fill the required document fields to continue."
+              : footerHint;
+
+  function goNext() {
+    if (!stepReady) return;
+    setError("");
+    setStep((s) => Math.min(s + 1, lastStep));
+  }
+
+  function goBack() {
+    setError("");
+    setStep((s) => Math.max(1, s - 1));
+  }
 
   async function submit() {
     if (!canSubmit || saving) return;
@@ -550,7 +831,7 @@ export function IssuanceEvaluateDialog({
 
     const toastId = toast.loading(
       mode === "approve-request"
-        ? "Approving the request…"
+        ? "Evaluating the request…"
         : isForIssuance
           ? "Assigning the item…"
           : "Saving the item…",
@@ -591,6 +872,7 @@ export function IssuanceEvaluateDialog({
 
       if (mode === "approve-request" && request) {
         const lines: EvaluateLineInput[] = rows.map((row, i) => ({
+          kind: calcs[i].kind ?? undefined,
           assetId:
             calcs[i].kind === "asset" ? row.itemId || undefined : undefined,
           inventoryId:
@@ -609,18 +891,39 @@ export function IssuanceEvaluateDialog({
             quantity: qty,
             lines,
             isForIssuance,
+            docType: docType === "RIS" ? undefined : (docTypeChoice ?? undefined),
             entity: entity.trim(),
+            lgu: entity.trim(),
             fundCluster: fundCluster.trim(),
+            division: division.trim(),
+            fppCode: fppCode.trim(),
+            office: office.trim(),
             docNo: docNo.trim(),
             docDate,
             description: description.trim(),
             propertyNo: propertyNo.trim(),
             inventoryItemNo: inventoryItemNo.trim(),
             estUsefulLife: estUsefulLife.trim(),
+            dateAcquired,
+            supplier: supplier.trim(),
+            invoiceNo: invoiceNo.trim(),
+            invoiceDate,
+            poNo: poNo.trim(),
+            poDate,
+            prNo: prNo.trim(),
+            prDate,
+            dvNo: dvNo.trim(),
+            cafoaNo: cafoaNo.trim(),
+            trackingNo: trackingNo.trim(),
+            accountCode: accountCode.trim(),
+            purpose: purpose.trim(),
+            governor: governor.trim(),
             fromName: fromName.trim(),
             fromPosition: fromPosition.trim(),
+            fromDate: issuedDate,
             toName: employeeName,
             toPosition: displayedToPosition.trim(),
+            toDate: receivedDate,
           },
           remarks
         );
@@ -631,38 +934,79 @@ export function IssuanceEvaluateDialog({
         onSuccess?.();
         toast.success(
           isForIssuance
-            ? "Request approved — the item is now assigned."
-            : "Request approved — the item stays in stock.",
+            ? isTransferRequest
+              ? "Request completed — the transfer is recorded."
+              : "Request completed — the item is now assigned."
+            : "Request completed — the item stays in stock.",
           { id: toastId, duration: 2500, closeButton: true }
         );
         return;
       }
 
-      // Direct (single-item) path.
+      // Direct path. One item keeps the legacy per-record fields; two or more
+      // lines send `lines` so the server creates ONE consolidated PAR/ICS
+      // whose template grows a row per item (same as request approvals).
+      const directLines: EvaluateLineInput[] = rows.map((row, i) => ({
+        assetId:
+          calcs[i].kind === "asset" ? row.itemId || undefined : undefined,
+        inventoryId:
+          calcs[i].kind === "stock" ? row.itemId || undefined : undefined,
+        quantity: calcs[i].qty,
+        unitCostOverride:
+          row.override.trim() === ""
+            ? (row.snapshotUnitCost ?? null)
+            : Number(row.override),
+        lineDescription: row.lineDesc.trim() || undefined,
+      }));
       const [assetId, inventoryId] =
-        picked?.kind === "asset"
+        !multi && picked?.kind === "asset"
           ? [rows[0]?.itemId, undefined]
-          : picked?.kind === "stock"
+          : !multi && picked?.kind === "stock"
             ? [undefined, rows[0]?.itemId]
             : [undefined, undefined];
       const input = {
         employeeId,
-        assetId,
-        inventoryId,
-        quantity: qty,
+        ...(multi
+          ? { lines: directLines }
+          : { assetId, inventoryId, quantity: qty }),
         isForIssuance,
+        docType: docType === "RIS" ? undefined : (docTypeChoice ?? undefined),
         entity: entity.trim(),
+        lgu: entity.trim(),
         fundCluster: fundCluster.trim(),
+        division: division.trim(),
+        fppCode: fppCode.trim(),
+        office: office.trim(),
         docNo: docNo.trim(),
         docDate,
-        description: description.trim() || picked?.label || "",
+        description:
+          description.trim() ||
+          rows[0]?.lineDesc.trim() ||
+          picked?.label ||
+          "",
         propertyNo: propertyNo.trim(),
         inventoryItemNo: inventoryItemNo.trim(),
         estUsefulLife: estUsefulLife.trim(),
+        dateAcquired,
+        supplier: supplier.trim(),
+        invoiceNo: invoiceNo.trim(),
+        invoiceDate,
+        poNo: poNo.trim(),
+        poDate,
+        prNo: prNo.trim(),
+        prDate,
+        dvNo: dvNo.trim(),
+        cafoaNo: cafoaNo.trim(),
+        trackingNo: trackingNo.trim(),
+        accountCode: accountCode.trim(),
+        purpose: purpose.trim(),
+        governor: governor.trim(),
         fromName: fromName.trim(),
         fromPosition: fromPosition.trim(),
+        fromDate: issuedDate,
         toName: employeeName,
         toPosition: displayedToPosition.trim(),
+        toDate: receivedDate,
       };
       const res = await createDirectIssuance(input);
       if (!res.success) {
@@ -683,48 +1027,76 @@ export function IssuanceEvaluateDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="pgso-no-scrollbar flex max-h-[94dvh] w-[min(1400px,calc(100vw-1.5rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(1400px,calc(100vw-1.5rem))]">
+      <DialogContent className="pgso-no-scrollbar flex max-h-[94dvh] w-[min(1080px,calc(100vw-1.5rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(1080px,calc(100vw-1.5rem))]">
         {/* Header band: title, path badge and the four-step rail. */}
         <div className="shrink-0 border-b border-navy-100 bg-gradient-to-r from-white via-white to-amber-50/70 px-5 py-4 sm:px-6">
-          <DialogHeader className="gap-1.5 pr-10 text-left">
-            <DialogTitle className="flex flex-wrap items-center gap-2.5 text-base">
-              <span className="inline-flex size-8 items-center justify-center rounded-lg bg-yellow-500 text-navy-900 shadow-sm">
-                <PackageOpen size={16} aria-hidden="true" />
+          <DialogHeader className="gap-1 pr-10 text-left">
+            <DialogTitle className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+              <span className="inline-flex size-7 items-center justify-center rounded-lg bg-yellow-500 text-navy-900 shadow-sm">
+                <PackageOpen size={15} aria-hidden="true" />
               </span>
-              <span>
+              <span className="text-sm leading-tight font-semibold">
                 {mode === "approve-request"
-                  ? "Approve with issuance evaluation"
+                  ? "Evaluate request & issue"
                   : "Assign / issue item"}
               </span>
               <span className="rounded-full border border-navy-200 bg-white px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.1em] text-navy-600">
                 {mode === "approve-request"
-                  ? "Request approval"
+                  ? "Request evaluation"
                   : "Direct assignment"}
               </span>
             </DialogTitle>
-            <DialogDescription className="text-xs leading-relaxed">
+            <DialogDescription className="text-[11px] leading-relaxed">
               {mode === "approve-request" && request
-                ? `Shared evaluation for ${request.employee_name}: issuance check → value-based document → sign → assign. Denials still use Reject and end with no assignment.`
-                : "Personnel-initiated path — no request needed. Same evaluation: issuance check → value-based document → sign → assign."}
+                ? `Shared evaluation for ${request.employee_name}: issuance check → value-based document → sign → ${isTransferRequest ? "record the transfer" : "assign"}. Denials still use Reject and end with no assignment.`
+                : "No request needed. Four short steps: who receives it, what is issued, which document, then the accountability document."}
             </DialogDescription>
           </DialogHeader>
-          <ol className="mt-3 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] font-semibold text-navy-500">
-            {["Receiving", "Issuance check", "Document", "Assign"].map(
-              (step, i) => (
-                <li key={step} className="flex items-center gap-1.5">
-                  <span className="inline-flex size-4 items-center justify-center rounded-full bg-navy-100 text-[9px] font-bold text-navy-700">
-                    {i + 1}
-                  </span>
-                  {step}
-                  {i < 3 ? (
+          <ol className="mt-2.5 flex flex-wrap items-center gap-x-1 gap-y-1 text-[11px] font-semibold text-navy-500">
+            {WIZARD_STEPS.map((label, i) => {
+              const index = i + 1;
+              const done = index < currentStep;
+              const active = index === currentStep;
+              return (
+                <li key={label} className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={!done}
+                    onClick={() => {
+                      if (done) setStep(index);
+                    }}
+                    aria-current={active ? "step" : undefined}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded px-1 py-0.5",
+                      done
+                        ? "cursor-pointer text-navy-700 hover:text-navy-900 hover:underline"
+                        : "cursor-default",
+                      active && "text-navy-900"
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "inline-flex size-4 items-center justify-center rounded-full text-[9px] font-bold",
+                        active
+                          ? "bg-yellow-500 text-navy-900"
+                          : done
+                            ? "bg-navy-200 text-navy-700"
+                            : "bg-navy-100 text-navy-500"
+                      )}
+                    >
+                      {index}
+                    </span>
+                    {label}
+                  </button>
+                  {i < WIZARD_STEPS.length - 1 ? (
                     <ChevronRight
                       className="size-3 text-navy-300"
                       aria-hidden="true"
                     />
                   ) : null}
                 </li>
-              )
-            )}
+              );
+            })}
           </ol>
         </div>
 
@@ -756,139 +1128,295 @@ export function IssuanceEvaluateDialog({
             </p>
           ) : null}
 
+          {currentStep === 1 ? (
           <section className="rounded-xl border border-navy-100 bg-white p-4 shadow-[0_1px_2px_rgba(16,24,40,0.05)]">
             <SectionHead
               step={1}
               icon={<UserRound size={12} aria-hidden="true" />}
-              title="Receiving & item"
-              hint="Pick who receives it and which lot leaves the shelf."
+              title="Who receives it"
+              hint={
+                mode === "approve-request" && request
+                  ? isTransferRequest
+                    ? "Verify the move: the requester hands the item over, and the transfer recipient receives and signs for it."
+                    : "The employee who filed the request receives and signs for the item."
+                  : "Choose the employee who will sign for the item."
+              }
             />
-            <div className="mt-3 grid gap-3 md:grid-cols-6 xl:grid-cols-12">
-              <Field
-                label="Receiving employee"
-                required
-                className="md:col-span-2 xl:col-span-3"
-              >
-                <Select value={employeeId} onValueChange={selectEmployee}>
-                  <SelectTrigger className="w-full">
-                    <SelectValue placeholder="Select employee" />
-                  </SelectTrigger>
-                  <SelectContent className="pgso-no-scrollbar">
-                    {employees.map((e) => (
-                      <SelectItem key={e.id} value={e.id}>
-                        {e.full_name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
+            <div className="mt-3 grid gap-4 md:grid-cols-6 xl:grid-cols-12">
+              {mode === "approve-request" && request ? (
+                isTransferRequest ? (
+                  <div className="md:col-span-6 xl:col-span-12">
+                    <div className="grid gap-3 lg:grid-cols-2">
+                      {/* FROM — the employee who filed the transfer request. */}
+                      <div className="relative overflow-hidden rounded-xl border border-navy-200 bg-gradient-to-r from-navy-50 via-white to-white px-4 py-3.5 shadow-[0_1px_2px_rgba(16,24,40,0.05)]">
+                        <span
+                          className="absolute inset-y-0 left-0 w-1 bg-gradient-to-b from-navy-300 via-navy-400 to-navy-500"
+                          aria-hidden="true"
+                        />
+                        <div className="flex items-start gap-3.5 pl-2">
+                          <span className="inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-white text-sm font-bold text-navy-700 shadow-sm ring-4 ring-navy-50">
+                            {requesterInitials}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-navy-500">
+                                From — requesting employee
+                              </span>
+                              <span className="inline-flex items-center gap-1 rounded-full border border-navy-200 bg-white/80 px-2 py-0.5 text-[10px] font-semibold text-navy-600">
+                                <Lock size={10} aria-hidden="true" />
+                                Current holder
+                              </span>
+                            </div>
+                            <p className="mt-1 truncate text-base font-semibold leading-tight text-navy-900">
+                              {requesterDisplayName}
+                            </p>
+                            {requesterDisplayPosition ? (
+                              <p className="text-xs text-navy-600">
+                                {requesterDisplayPosition}
+                              </p>
+                            ) : null}
+                            <p className="mt-1.5 flex items-start gap-1.5 text-[11px] leading-relaxed text-navy-500">
+                              <BadgeCheck
+                                className="mt-px size-3.5 shrink-0 text-navy-400"
+                                aria-hidden="true"
+                              />
+                              <span>Releases the item for transfer.</span>
+                            </p>
+                          </div>
+                        </div>
+                      </div>
 
-              {multi ? (
-                <div className="flex items-end md:col-span-3 xl:col-span-8">
-                  <p className="text-xs font-semibold text-navy-700">
-                    Requested items ({rows.length})
-                    <span className="ml-2 font-normal text-navy-500">
-                      Each line is re-checked against live availability.
-                    </span>
-                  </p>
-                </div>
-              ) : (
-                <Field
-                  label="Asset / Stock"
-                  required
-                  className={
-                    showQuantity
-                      ? showOverride
-                        ? "md:col-span-2 xl:col-span-4"
-                        : "md:col-span-2 xl:col-span-6"
-                      : showOverride
-                        ? "md:col-span-2 xl:col-span-5"
-                        : "md:col-span-4 xl:col-span-9"
-                  }
-                >
-                  <Select
-                    value={rows[0]?.itemId ?? ""}
-                    onValueChange={(v) => {
-                      if (rows[0]) {
-                        updateRow(rows[0].key, {
-                          itemId: v,
-                          quantity: "1",
-                          override: "",
-                        });
-                      }
-                    }}
-                  >
-                    <SelectTrigger className="w-full">
-                      {singleSelected ? (
-                        <span className="flex min-w-0 flex-1 items-center gap-2 text-left">
-                          <span className="truncate">
-                            {singleSelected.account_code ?? singleSelected.label}
+                      {/* TO — the destination named on the transfer request. */}
+                      <div className="relative overflow-hidden rounded-xl border border-amber-200/80 bg-gradient-to-r from-amber-50 via-white to-white px-4 py-3.5 shadow-[0_1px_2px_rgba(16,24,40,0.05)]">
+                        <span
+                          className="absolute inset-y-0 left-0 w-1 bg-gradient-to-b from-yellow-400 via-yellow-500 to-amber-500"
+                          aria-hidden="true"
+                        />
+                        <div className="flex items-start gap-3.5 pl-2">
+                          <span className="inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-yellow-400 to-amber-500 text-sm font-bold text-navy-900 shadow-sm ring-4 ring-white">
+                            {recipientInitials}
                           </span>
-                          <span
-                            className={cn(
-                              "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ring-1 ring-inset",
-                              calcs[0]?.disabledReason
-                                ? "bg-red-50 text-red-700 ring-red-200"
-                                : "bg-navy-50 text-navy-600 ring-navy-200"
-                            )}
-                          >
-                            {singleSelected.kind === "stock" ? "Stock" : "Asset"}
-                            {" · "}
-                            {availabilityLabel(singleSelected)}
-                          </span>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-[0.14em] text-amber-700">
+                                <ArrowRight size={11} aria-hidden="true" />
+                                To — transfer recipient
+                              </span>
+                            </div>
+                            <p className="mt-1 truncate text-base font-semibold leading-tight text-navy-900">
+                              {transferToDisplayName || "—"}
+                            </p>
+                            {transferToDisplayPosition ? (
+                              <p className="text-xs text-navy-600">
+                                {transferToDisplayPosition}
+                              </p>
+                            ) : null}
+                            <p className="mt-1.5 flex items-start gap-1.5 text-[11px] leading-relaxed text-navy-500">
+                              <BadgeCheck
+                                className="mt-px size-3.5 shrink-0 text-emerald-600"
+                                aria-hidden="true"
+                              />
+                              <span>
+                                Receives the item and signs the accountability
+                                document.
+                              </span>
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    {!transferToMatchesProfile ? (
+                      <p
+                        role="alert"
+                        className="mt-2 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-900"
+                      >
+                        <Info
+                          className="mt-px size-3.5 shrink-0 text-amber-600"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          “{transferPrefill?.name}” has no matching active
+                          employee account, so the transfer cannot be issued
+                          yet. Ask the employee to refile the transfer with a
+                          registered recipient, or reject this request.
                         </span>
-                      ) : (
-                        <SelectValue placeholder="Select item to issue" />
-                      )}
-                    </SelectTrigger>
-                    <SelectContent className="pgso-no-scrollbar">
-                      {items.map((a) => (
-                        <SelectItem
-                          key={a.id}
-                          value={a.id}
-                          disabled={a.disabledReason != null}
-                        >
-                          <span className="flex w-full items-center justify-between gap-4">
-                            <span className="truncate">{a.label}</span>
-                            <span
-                              className={cn(
-                                "shrink-0 text-[10px] font-semibold uppercase tracking-wide",
-                                a.disabledReason
-                                  ? "text-red-600"
-                                  : "text-navy-500"
-                              )}
-                            >
-                              {a.kind === "stock" ? "Stock" : "Asset"}
-                              {" · "}
-                              {availabilityLabel(a)}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : (
+                  // A new-assignment request is always received by its
+                  // requester — never re-assigned during approval.
+                  <div className="md:col-span-6 xl:col-span-12">
+                    <div className="relative overflow-hidden rounded-xl border border-amber-200/80 bg-gradient-to-r from-amber-50 via-white to-white px-4 py-3.5 shadow-[0_1px_2px_rgba(16,24,40,0.05)]">
+                      <span
+                        className="absolute inset-y-0 left-0 w-1 bg-gradient-to-b from-yellow-400 via-yellow-500 to-amber-500"
+                        aria-hidden="true"
+                      />
+                      <div className="flex items-start gap-3.5 pl-2">
+                        <span className="inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-yellow-400 to-amber-500 text-sm font-bold text-navy-900 shadow-sm ring-4 ring-white">
+                          {requesterInitials}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-amber-700">
+                              Requesting employee
                             </span>
-                          </span>
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </Field>
+                            <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-white/80 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                              <Lock size={10} aria-hidden="true" />
+                              Locked to requester
+                            </span>
+                          </div>
+                          <p className="mt-1 truncate text-base font-semibold leading-tight text-navy-900">
+                            {employeeName || request.employee_name || "—"}
+                          </p>
+                          <p className="text-xs text-navy-600">
+                            {displayedToPosition.trim() ||
+                              "Position / office not on the employee profile yet."}
+                          </p>
+                          <p className="mt-1.5 flex items-start gap-1.5 text-[11px] leading-relaxed text-navy-500">
+                            <BadgeCheck
+                              className="mt-px size-3.5 shrink-0 text-emerald-600"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              Signs the accountability document and receives the
+                              item. This cannot be changed during approval.
+                            </span>
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )
+              ) : (
+                <>
+                  <Field
+                    label="Receiving employee"
+                    required
+                    className="md:col-span-3 xl:col-span-4"
+                  >
+                    <Select value={employeeId} onValueChange={selectEmployee}>
+                      <SelectTrigger className="w-full">
+                        <SelectValue placeholder="Select employee" />
+                      </SelectTrigger>
+                      <SelectContent className="pgso-no-scrollbar">
+                        {employees.map((e) => (
+                          <SelectItem key={e.id} value={e.id}>
+                            {e.full_name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  {/* Offset by the label row (12px text + 6px gap) so the note
+                      lines up with the select box, not the field label. */}
+                  <div className="md:col-span-6 md:pt-[1.125rem] xl:col-span-8">
+                    {employeeName ? (
+                      <div className="rounded-lg border border-navy-100 bg-navy-50/40 px-3 py-2.5">
+                        <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-navy-500">
+                          Receiving details
+                        </p>
+                        <p className="mt-1 text-sm font-semibold text-navy-900">
+                          {employeeName}
+                        </p>
+                        <p className="text-xs text-navy-600">
+                          {displayedToPosition.trim() ||
+                            "Position / office not on the employee profile yet."}
+                        </p>
+                        <p className="mt-1 text-[11px] leading-relaxed text-navy-500">
+                          This employee signs the accountability document and
+                          receives the item.
+                        </p>
+                      </div>
+                    ) : (
+                      <div
+                        role="note"
+                        className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2.5"
+                      >
+                        <Info
+                          className="mt-0.5 size-3.5 shrink-0 text-amber-600"
+                          aria-hidden="true"
+                        />
+                        <p className="text-xs leading-relaxed text-amber-900">
+                          <span className="font-semibold">Note:</span> nothing is
+                          assigned until an employee is selected. Pick who will
+                          sign for the item to continue.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </>
               )}
+            </div>
+          </section>
+          ) : null}
 
-              {multi ? (
-                <div className="grid gap-3 md:col-span-6 xl:col-span-12">
-                  {rows.map((row, i) => (
-                    <ItemRowEditor
-                      key={row.key}
-                      index={i}
-                      row={row}
-                      calc={calcs[i]}
-                      items={items}
-                      removable={false}
-                      onChange={updateRow}
-                      onRemove={removeRow}
-                    />
-                  ))}
-                </div>
-              ) : null}
+          {currentStep === 2 ? (
+          <section className="rounded-xl border border-navy-100 bg-white p-4 shadow-[0_1px_2px_rgba(16,24,40,0.05)]">
+            <SectionHead
+              step={2}
+              icon={<Package size={12} aria-hidden="true" />}
+              title={
+                mode === "approve-request" && isTransferRequest
+                  ? "What is transferred"
+                  : "What is issued"
+              }
+              hint={
+                mode === "approve-request"
+                  ? isTransferRequest
+                    ? "These are the items and quantities from the employee's transfer request — review only, nothing can be changed here."
+                    : "These are the items and quantities from the employee's request — review only, nothing can be changed here."
+                  : rowKindLock === "stock"
+                    ? "Pick the stock lot leaving the shelf, then the quantity."
+                    : rowKindLock === "asset"
+                      ? "Pick the asset leaving the registry, then review the details."
+                      : "Pick the asset or stock lot leaving the shelf, then the quantity."
+              }
+            />
+            <div className="mt-3 grid gap-3">
+              {rows.map((row, i) => (
+                <ItemRowEditor
+                  key={row.key}
+                  index={i}
+                  row={row}
+                  calc={calcs[i]}
+                  items={items}
+                  lockedKind={rowKindLock}
+                  removable={mode === "direct" && rows.length > 1}
+                  readOnly={mode === "approve-request"}
+                  onChange={updateRow}
+                  onRemove={removeRow}
+                />
+              ))}
 
               {mode === "approve-request" ? (
-                <div className="md:col-span-6 xl:col-span-12">
+                isTransferRequest ? (
+                  <p className="flex items-start gap-2 rounded-lg border border-navy-100 bg-navy-50/40 px-3 py-2 text-[11px] leading-relaxed text-navy-600">
+                    <Info
+                      className="mt-px size-3.5 shrink-0 text-navy-400"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      The transferred item and quantity come from the
+                      employee&apos;s request. The asset leaves its current
+                      holder and moves to the transfer recipient.
+                    </span>
+                  </p>
+                ) : (
+                  <p className="flex items-start gap-2 rounded-lg border border-navy-100 bg-navy-50/40 px-3 py-2 text-[11px] leading-relaxed text-navy-600">
+                    <Lock
+                      className="mt-px size-3.5 shrink-0 text-navy-400"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      Item, description, and quantity are locked to the
+                      employee&apos;s request. Reject the request if it needs a
+                      different item or quantity.
+                    </span>
+                  </p>
+                )
+              ) : (
+                <div>
                   <Button
                     type="button"
                     variant="outline"
@@ -897,176 +1425,159 @@ export function IssuanceEvaluateDialog({
                   >
                     Add another item
                   </Button>
+                  <span className="ml-2 text-[11px] text-navy-500">
+                    All items share one {docType} document.
+                  </span>
                 </div>
-              ) : null}
-
-              {showQuantity ? (
-                <Field
-                  label="Quantity"
-                  required
-                  className="md:col-span-2 xl:col-span-3"
-                  hint={`Max ${pickedQty}${calcs[0].picked?.unit ? ` ${calcs[0].picked.unit}` : ""} on hand.`}
-                >
-                  <Input
-                    className="w-full"
-                    type="number"
-                    inputMode="numeric"
-                    min={1}
-                    max={pickedQty}
-                    step={1}
-                    value={rows[0]?.quantity ?? "1"}
-                    onKeyDown={(e) => {
-                      // Block signs/exponents so a negative quantity is impossible.
-                      if (["-", "+", "e", "E", ".", ","].includes(e.key)) {
-                        e.preventDefault();
-                      }
-                    }}
-                    onChange={(e) => {
-                      if (rows[0])
-                        updateRow(rows[0].key, {
-                          quantity: clampQuantity(e.target.value, pickedQty),
-                        });
-                    }}
-                  />
-                </Field>
-              ) : null}
-
-              {showOverride ? (
-                <Field
-                  label="Unit cost override"
-                  required
-                  className={
-                    showQuantity ? "md:col-span-2 xl:col-span-2" : "md:col-span-2 xl:col-span-4"
-                  }
-                  hint="Required — this item has no cost on record."
-                >
-                  <Input
-                    className="w-full"
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={rows[0]?.override ?? ""}
-                    onChange={(e) => {
-                      if (rows[0])
-                        updateRow(rows[0].key, { override: e.target.value });
-                    }}
-                    placeholder="e.g. 1250.00"
-                  />
-                </Field>
-              ) : null}
-            </div>
-
-            {singleSelected ? (
-              <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-navy-500">
-                <span className="rounded bg-navy-50 px-2 py-1 font-semibold text-navy-700">
-                  {singleSelected.account_code ?? singleSelected.label}
-                </span>
-                <span className="rounded bg-navy-50 px-2 py-1">
-                  {availabilityLabel(singleSelected)}
-                </span>
-                {calcs[0]?.recordedUnit !== null ? (
-                  <span className="rounded bg-navy-50 px-2 py-1">
-                    Unit cost {formatPeso(calcs[0]?.recordedUnit)}
-                  </span>
-                ) : null}
-                {calcs[0]?.disabledReason ? (
-                  <span className="flex items-center gap-1 rounded bg-red-50 px-2 py-1 font-semibold text-red-700">
-                    <AlertTriangle className="size-3" aria-hidden="true" />
-                    {calcs[0].disabledReason} — pick a substitute to continue
-                  </span>
-                ) : null}
-              </div>
-            ) : null}
-          </section>
-
-          {/* Step 2 — issuance check banner. */}
-          <div
-            className={cn(
-              "relative overflow-hidden rounded-xl border shadow-[0_1px_2px_rgba(16,24,40,0.05)]",
-              isForIssuance
-                ? "border-amber-300/80 bg-gradient-to-r from-amber-50 via-amber-50/50 to-white"
-                : "border-navy-200 bg-navy-50/50"
-            )}
-          >
-            <span
-              aria-hidden="true"
-              className={cn(
-                "absolute inset-y-0 left-0 w-1.5 bg-gradient-to-b",
-                isForIssuance
-                  ? "from-amber-400 to-yellow-500"
-                  : "from-navy-300 to-navy-400"
               )}
+            </div>
+            </section>
+          ) : null}
+
+          {/* Step 3 — document choice: assign now? and PAR or ICS. */}
+          {currentStep === 3 ? (
+          <section className="rounded-xl border border-navy-100 bg-white p-4 shadow-[0_1px_2px_rgba(16,24,40,0.05)]">
+            <SectionHead
+              step={3}
+              icon={<ClipboardCheck size={12} aria-hidden="true" />}
+              title="Which document"
+              hint={
+                headerDocType === "RIS"
+                  ? "Stock items are issued on a Requisition and Issue Slip (RIS) — no PAR or ICS."
+                  : `Assets use a PAR above ₱${ISSUANCE_THRESHOLD.toLocaleString()}; an ICS at or below it. The suggestion follows the total.`
+              }
             />
-            <div className="flex flex-col gap-3 px-4 py-3.5 pl-5 md:flex-row md:items-start md:justify-between">
-              <div className="flex min-w-0 items-start gap-3">
-                <span
-                  className={cn(
-                    "inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-white shadow-sm ring-1",
-                    isForIssuance
-                      ? "text-amber-600 ring-amber-200"
-                      : "text-navy-500 ring-navy-200"
-                  )}
-                >
-                  <ClipboardCheck size={18} aria-hidden="true" />
-                </span>
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-amber-700">
-                      Step 2 · Issuance check
+            <div className="mt-3 grid gap-4 lg:grid-cols-12">
+              <div className="grid content-start gap-3 lg:col-span-7">
+                <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-navy-100 bg-navy-50/40 px-3 py-2.5">
+                  <input
+                    type="checkbox"
+                    checked={isForIssuance}
+                    disabled={transferPrefill !== null}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setIsForIssuance(next);
+                      if (!next && step > 3) setStep(3);
+                    }}
+                    className="mt-0.5 size-4 shrink-0 cursor-pointer accent-amber-600 disabled:cursor-not-allowed"
+                  />
+                  <span className="text-xs leading-relaxed">
+                    <span className="font-semibold text-navy-900">
+                      {transferPrefill
+                        ? "Record the transfer"
+                        : "Assign this item now"}
                     </span>
-                    <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-navy-700 ring-1 ring-navy-200">
-                      {docType} path
+                    <span className="mt-0.5 block text-navy-500">
+                      {transferPrefill
+                        ? `Every transfer needs a PAR/ICS. This one documents the move${
+                            transferPrefill.name
+                              ? ` to ${transferPrefill.name}`
+                              : ""
+                          } and closes the request.`
+                        : `Prepares the document and hands the item to ${
+                            employeeName || "the employee"
+                          }. Uncheck to keep it in stock — no document, no assignment.`}
                     </span>
+                  </span>
+                </label>
+
+                {isForIssuance ? (
+                  <div className="rounded-lg border border-navy-100 p-3">
+                    <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-navy-500">
+                      Document type
+                    </p>
+                    {headerDocType === "RIS" ? (
+                      <div className="mt-2 rounded-lg border border-amber-400 bg-amber-50 px-3 py-2.5 shadow-sm ring-1 ring-amber-300/60">
+                        <span className="flex items-baseline justify-between gap-2">
+                          <span className="text-xs font-bold text-navy-900">
+                            RIS
+                          </span>
+                          <CheckCircle2
+                            size={13}
+                            className="text-amber-600"
+                            aria-hidden="true"
+                          />
+                        </span>
+                        <span className="mt-0.5 block text-[11px] leading-snug text-navy-500">
+                          Requisition and Issue Slip
+                        </span>
+                        <p className="mt-1 text-[11px] leading-snug text-navy-600">
+                          Every line on this request is stock, so the RIS is
+                          prepared automatically. PAR and ICS are only for
+                          registered assets.
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                          {(["PAR", "ICS"] as const).map((t) => {
+                            const active = docType === t;
+                            return (
+                              <button
+                                key={t}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => setDocTypeChoice(t)}
+                                className={cn(
+                                  "rounded-lg border px-3 py-2 text-left transition-colors",
+                                  active
+                                    ? "border-amber-400 bg-amber-50 shadow-sm ring-1 ring-amber-300/60"
+                                    : "border-navy-200 bg-white hover:border-navy-300 hover:bg-navy-50/50"
+                                )}
+                              >
+                                <span className="flex items-baseline justify-between gap-2">
+                                  <span className="text-xs font-bold text-navy-900">
+                                    {t}
+                                  </span>
+                                  {active ? (
+                                    <CheckCircle2
+                                      size={13}
+                                      className="text-amber-600"
+                                      aria-hidden="true"
+                                    />
+                                  ) : null}
+                                </span>
+                                <span className="mt-0.5 block text-[11px] leading-snug text-navy-500">
+                                  {t === "PAR"
+                                    ? "Property Acknowledgement Receipt"
+                                    : "Inventory Custodian Slip"}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <p className="mt-1.5 text-[11px] text-navy-500">
+                          Suggested by the total:{" "}
+                          <strong className="text-navy-700">{headerDocType}</strong>
+                          {docTypeChoice ? (
+                            <>
+                              {" · "}
+                              <button
+                                type="button"
+                                onClick={() => setDocTypeChoice(null)}
+                                className="font-semibold underline underline-offset-2 hover:text-navy-800"
+                              >
+                                use the suggestion
+                              </button>
+                            </>
+                          ) : (
+                            " (in use)"
+                          )}
+                        </p>
+                      </>
+                    )}
                   </div>
-                  <label className="mt-1 flex cursor-pointer items-start gap-2">
-                    <input
-                      type="checkbox"
-                      checked={isForIssuance}
-                      onChange={(e) => setIsForIssuance(e.target.checked)}
-                      className="mt-0.5 size-4 shrink-0 cursor-pointer accent-amber-600"
-                    />
-                    <span className="text-sm leading-snug">
-                      <span className="font-semibold text-navy-900">
-                        This item is for issuance
-                      </span>{" "}
-                      <span className="text-navy-600">
-                        — prepare an accountability document and assign it.
-                      </span>
-                    </span>
-                  </label>
-                  {!isForIssuance ? (
-                    <p className="mt-1 text-xs text-navy-500">
-                      Not for issuance → the item stays in stock. No document,
-                      no assignment, process ends.
-                    </p>
-                  ) : multi ? (
-                    <p className="mt-1 text-xs text-navy-500">
-                      One {headerDocType} covers all {rows.length} lines. Grand
-                      total decides the document type (₱
-                      {ISSUANCE_THRESHOLD.toLocaleString()} threshold).
-                    </p>
-                  ) : picked && calcs[0]?.disabledReason ? (
-                    <p className="mt-1 flex items-center gap-1.5 text-xs font-medium text-red-700">
-                      <AlertTriangle className="size-3.5" aria-hidden="true" />
-                      {calcs[0].disabledReason} — this item cannot be assigned
-                      again until units are available.
-                    </p>
-                  ) : picked ? (
-                    <p className="mt-1 text-xs text-navy-500">
-                      Checked against remaining quantity on hand. Pick a
-                      substitute when the selected lot is exhausted.
-                    </p>
-                  ) : (
-                    <p className="mt-1 text-xs text-navy-500">
-                      Select an item above to see its value-based document.
-                    </p>
-                  )}
-                </div>
+                ) : (
+                  <p className="rounded-lg border border-navy-200 bg-navy-50/50 px-3 py-2 text-[11px] leading-relaxed text-navy-600">
+                    The item stays in stock. Nothing is assigned and no document
+                    is prepared when you confirm.
+                  </p>
+                )}
               </div>
 
-              {isForIssuance ? (
+              {isForIssuance && hasPickedItems ? (
                 multi ? (
-                  <div className="w-full shrink-0 rounded-lg bg-white/80 p-2.5 ring-1 ring-inset ring-amber-200/70 md:w-[300px]">
+                  <div className="w-full rounded-lg border border-navy-100 bg-navy-50/40 p-2.5 lg:col-span-5">
                     <div className="space-y-1">
                       {rows.map((row, i) => (
                         <div
@@ -1083,7 +1594,7 @@ export function IssuanceEvaluateDialog({
                         </div>
                       ))}
                     </div>
-                    <div className="mt-2 flex items-center justify-between gap-3 border-t border-amber-200/70 pt-2 text-xs">
+                    <div className="mt-2 flex items-center justify-between gap-3 border-t border-navy-200 pt-2 text-xs">
                       <span className="font-bold uppercase tracking-wide text-navy-600">
                         Grand total
                       </span>
@@ -1093,7 +1604,7 @@ export function IssuanceEvaluateDialog({
                     </div>
                   </div>
                 ) : (
-                  <div className="flex shrink-0 flex-wrap items-stretch gap-2">
+                  <div className="flex flex-wrap items-start gap-2 self-start lg:col-span-5">
                     <Stat
                       label="Unit cost"
                       value={
@@ -1118,19 +1629,25 @@ export function IssuanceEvaluateDialog({
                 )
               ) : null}
             </div>
-          </div>
+          </section>
+          ) : null}
 
-          {isForIssuance ? (
+          {isForIssuance && currentStep === 4 ? (
             <section className="rounded-xl border border-navy-100 bg-white p-4 shadow-[0_1px_2px_rgba(16,24,40,0.05)]">
-              <SectionHead
-                step={3}
-                icon={<FileText size={12} aria-hidden="true" />}
-                title="Accountability document"
-                hint={`${docType} is chosen from the total value (₱${ISSUANCE_THRESHOLD.toLocaleString()} threshold). These fields print on the signed sheet.`}
-              />
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <SectionHead
+                  step={4}
+                  icon={<FileText size={12} aria-hidden="true" />}
+                  title="Accountability document"
+                  hint={`These fields print on the signed ${docType} sheet. Only the starred fields are required.`}
+                />
+                <span className="rounded-full bg-navy-50 px-2 py-0.5 text-[10px] font-semibold text-navy-600 ring-1 ring-navy-200">
+                  {docType} · {formatPeso(total)}
+                </span>
+              </div>
               <div className="mt-3 grid gap-3 md:grid-cols-6 xl:grid-cols-12">
                 <Field
-                  label="Entity Name"
+                  label="LGU / Entity name"
                   required
                   className="md:col-span-3 xl:col-span-4"
                 >
@@ -1138,7 +1655,7 @@ export function IssuanceEvaluateDialog({
                     className="w-full"
                     value={entity}
                     onChange={(e) => setEntity(e.target.value)}
-                    placeholder="e.g. Provincial Government of Sorsogon"
+                    placeholder="e.g. PROVINCE OF DAVAO ORIENTAL"
                   />
                 </Field>
                 <Field label="Fund Cluster" className="md:col-span-3 xl:col-span-3">
@@ -1149,36 +1666,58 @@ export function IssuanceEvaluateDialog({
                     placeholder="e.g. GF-0100"
                   />
                 </Field>
+                {docType === "RIS" ? (
+                  <>
+                    <Field
+                      label="Division"
+                      required
+                      className="md:col-span-3 xl:col-span-4"
+                    >
+                      <Input
+                        className="w-full"
+                        value={division}
+                        onChange={(e) => setDivision(e.target.value)}
+                        placeholder="e.g. Provincial General Services Office"
+                      />
+                    </Field>
+                    <Field
+                      label="FPP Code"
+                      required
+                      className="md:col-span-3 xl:col-span-4"
+                    >
+                      <Input
+                        className="w-full"
+                        value={fppCode}
+                        onChange={(e) => setFppCode(e.target.value)}
+                        placeholder="e.g. 1-01-02-010"
+                      />
+                    </Field>
+                    <Field label="Office" className="md:col-span-3 xl:col-span-4">
+                      <Input
+                        className="w-full"
+                        value={office}
+                        onChange={(e) => setOffice(e.target.value)}
+                        placeholder="PGSO"
+                      />
+                    </Field>
+                  </>
+                ) : null}
                 <Field
-                  label={docType === "PAR" ? "PAR No." : "ICS No."}
+                  label={`${docType} No.`}
                   required
-                  className="md:col-span-3 xl:col-span-2"
+                  className={
+                    multi ? "md:col-span-3 xl:col-span-5" : "md:col-span-3 xl:col-span-2"
+                  }
                 >
                   <Input
                     className="w-full"
                     value={docNo}
                     onChange={(e) => setDocNo(e.target.value)}
-                    placeholder={
-                      docType === "PAR"
-                        ? "e.g. PAR-2026-001"
-                        : "e.g. ICS-2026-001"
-                    }
-                  />
-                </Field>
-                <Field
-                  label="Document date"
-                  required
-                  className="md:col-span-3 xl:col-span-3"
-                >
-                  <DatePicker
-                    value={parseLocalDate(docDate)}
-                    onChange={(d) => setDocDate(d ? formatLocalDate(d) : "")}
-                    placeholder="Pick a date"
-                    className="w-full whitespace-nowrap"
+                    placeholder={`e.g. ${docType}-2026-001`}
                   />
                 </Field>
                 {!multi ? (
-                  <Field label="Description" className="md:col-span-6 xl:col-span-8">
+                  <Field label="Description" className="md:col-span-6 xl:col-span-3">
                     <Input
                       className="w-full"
                       value={description}
@@ -1190,7 +1729,7 @@ export function IssuanceEvaluateDialog({
                   </Field>
                 ) : null}
                 {docType === "PAR" ? (
-                  <Field label="Property No." className="md:col-span-3 xl:col-span-4">
+                  <Field label="Property No." className="md:col-span-3 xl:col-span-6">
                     <Input
                       className="w-full"
                       value={propertyNo}
@@ -1198,11 +1737,11 @@ export function IssuanceEvaluateDialog({
                       placeholder="Property / QR no."
                     />
                   </Field>
-                ) : (
+                ) : docType === "ICS" ? (
                   <>
                     <Field
                       label="Inventory Item No."
-                      className="md:col-span-3 xl:col-span-4"
+                      className="md:col-span-3 xl:col-span-6"
                     >
                       <Input
                         className="w-full"
@@ -1213,7 +1752,7 @@ export function IssuanceEvaluateDialog({
                     </Field>
                     <Field
                       label="Estimated Useful Life"
-                      className="md:col-span-3 xl:col-span-4"
+                      className="md:col-span-3 xl:col-span-6"
                     >
                       <Input
                         className="w-full"
@@ -1232,7 +1771,119 @@ export function IssuanceEvaluateDialog({
                       />
                     </Field>
                   </>
-                )}
+                ) : null}
+                <div className="md:col-span-6 xl:col-span-12">
+                  <p className="border-t border-dashed border-navy-100 pt-3 text-[10px] font-bold uppercase tracking-[0.12em] text-navy-500">
+                    {docType} sheet details
+                  </p>
+                </div>
+                {docType !== "ICS" ? (
+                  <Field
+                    label="Purpose / note"
+                    className="md:col-span-6 xl:col-span-12"
+                    hint={
+                      docType === "RIS"
+                        ? "Prints on the RIS Purpose line, e.g. for office use."
+                        : 'Prints on the "note:" line of the PAR, e.g. "FOR THE USE OF CAPITOL WHITE BUILDING".'
+                    }
+                  >
+                    <Input
+                      className="w-full"
+                      value={purpose}
+                      onChange={(e) => setPurpose(e.target.value)}
+                      placeholder={
+                        docType === "RIS" ? "Purpose of this requisition" : "FOR THE USE OF …"
+                      }
+                    />
+                  </Field>
+                ) : null}
+                {docType !== "RIS" ? (
+                  <>
+                    <Field label="Supplier" className="md:col-span-6 xl:col-span-8">
+                      <Input
+                        className="w-full"
+                        value={supplier}
+                        onChange={(e) => setSupplier(e.target.value)}
+                        placeholder="Supplier / establishment"
+                      />
+                    </Field>
+                    <Field label="Invoice #" className="md:col-span-3 xl:col-span-4">
+                      <Input
+                        className="w-full"
+                        value={invoiceNo}
+                        onChange={(e) => setInvoiceNo(e.target.value)}
+                        placeholder="Invoice no."
+                      />
+                    </Field>
+                    <Field label="PO #" className="md:col-span-4 xl:col-span-4">
+                      <Input
+                        className="w-full"
+                        value={poNo}
+                        onChange={(e) => setPoNo(e.target.value)}
+                        placeholder="Purchase order no."
+                      />
+                    </Field>
+                    <Field label="PR #" className="md:col-span-4 xl:col-span-4">
+                      <Input
+                        className="w-full"
+                        value={prNo}
+                        onChange={(e) => setPrNo(e.target.value)}
+                        placeholder="Purchase request no."
+                      />
+                    </Field>
+                  </>
+                ) : null}
+                {docType === "PAR" ? (
+                  <>
+                    <Field label="DV #" className="md:col-span-3 xl:col-span-3">
+                      <Input
+                        className="w-full"
+                        value={dvNo}
+                        onChange={(e) => setDvNo(e.target.value)}
+                        placeholder="Disbursement voucher no."
+                      />
+                    </Field>
+                    <Field label="CAFOA #" className="md:col-span-3 xl:col-span-3">
+                      <Input
+                        className="w-full"
+                        value={cafoaNo}
+                        onChange={(e) => setCafoaNo(e.target.value)}
+                        placeholder="CAFOA no."
+                      />
+                    </Field>
+                    <Field label="Tracking No." className="md:col-span-3 xl:col-span-3">
+                      <Input
+                        className="w-full"
+                        value={trackingNo}
+                        onChange={(e) => setTrackingNo(e.target.value)}
+                        placeholder="Tracking no."
+                      />
+                    </Field>
+                  </>
+                ) : null}
+                <Field label="Account code" className="md:col-span-3 xl:col-span-4">
+                  <Input
+                    className="w-full"
+                    value={accountCode}
+                    onChange={(e) => setAccountCode(e.target.value)}
+                    placeholder="Account code"
+                  />
+                </Field>
+                {docType === "PAR" ? (
+                  <Field label="Governor" className="md:col-span-3 xl:col-span-3">
+                    <Input
+                      className="w-full"
+                      value={governor}
+                      onChange={(e) => setGovernor(e.target.value)}
+                      placeholder="Governor"
+                    />
+                  </Field>
+                ) : null}
+                <div className="md:col-span-6 xl:col-span-12">
+                  <p className="border-t border-dashed border-navy-100 pt-3 text-[10px] font-bold uppercase tracking-[0.12em] text-navy-500">
+                    Signatories
+                  </p>
+                </div>
                 <Field
                   label="Custodian name (issued by / received from)"
                   required
@@ -1303,16 +1954,85 @@ export function IssuanceEvaluateDialog({
                     </label>
                   ) : null}
                 </div>
+                <div className="md:col-span-6 xl:col-span-12">
+                  <p className="border-t border-dashed border-navy-100 pt-3 text-[10px] font-bold uppercase tracking-[0.12em] text-navy-500">
+                    Dates on the document
+                  </p>
+                </div>
+                <Field
+                  label="Document date"
+                  required
+                  className="md:col-span-3 xl:col-span-3"
+                >
+                  <DatePicker
+                    value={parseLocalDate(docDate)}
+                    onChange={(d) => setDocDate(d ? formatLocalDate(d) : "")}
+                    placeholder="Pick a date"
+                    className="w-full whitespace-nowrap"
+                  />
+                </Field>
+                <Field
+                  label="Date acquired"
+                  className="md:col-span-3 xl:col-span-3"
+                  hint="Prints in the Date Acquired column. Left blank, the asset's recorded date is used."
+                >
+                  <DatePicker
+                    value={parseLocalDate(dateAcquired)}
+                    onChange={(d) => setDateAcquired(d ? formatLocalDate(d) : "")}
+                    placeholder="Pick a date"
+                    className="w-full whitespace-nowrap"
+                  />
+                </Field>
+                <Field label="Invoice date" className="md:col-span-3 xl:col-span-3">
+                  <DatePicker
+                    value={parseLocalDate(invoiceDate)}
+                    onChange={(d) => setInvoiceDate(d ? formatLocalDate(d) : "")}
+                    placeholder="Pick a date"
+                    className="w-full whitespace-nowrap"
+                  />
+                </Field>
+                <Field label="PO date" className="md:col-span-3 xl:col-span-3">
+                  <DatePicker
+                    value={parseLocalDate(poDate)}
+                    onChange={(d) => setPoDate(d ? formatLocalDate(d) : "")}
+                    placeholder="Pick a date"
+                    className="w-full whitespace-nowrap"
+                  />
+                </Field>
+                <Field label="PR date" className="md:col-span-3 xl:col-span-3">
+                  <DatePicker
+                    value={parseLocalDate(prDate)}
+                    onChange={(d) => setPrDate(d ? formatLocalDate(d) : "")}
+                    placeholder="Pick a date"
+                    className="w-full whitespace-nowrap"
+                  />
+                </Field>
+                <Field label="Received date" className="md:col-span-3 xl:col-span-3">
+                  <DatePicker
+                    value={parseLocalDate(receivedDate)}
+                    onChange={(d) => setReceivedDate(d ? formatLocalDate(d) : "")}
+                    placeholder="Pick a date"
+                    className="w-full whitespace-nowrap"
+                  />
+                </Field>
+                <Field label="Issued date" className="md:col-span-3 xl:col-span-3">
+                  <DatePicker
+                    value={parseLocalDate(issuedDate)}
+                    onChange={(d) => setIssuedDate(d ? formatLocalDate(d) : "")}
+                    placeholder="Pick a date"
+                    className="w-full whitespace-nowrap"
+                  />
+                </Field>
               </div>
             </section>
           ) : null}
 
-          {mode === "approve-request" ? (
+          {mode === "approve-request" && currentStep === approvalStep ? (
             <section className="rounded-xl border border-navy-100 bg-white p-4 shadow-[0_1px_2px_rgba(16,24,40,0.05)]">
               <SectionHead
-                step={4}
+                step={approvalStep}
                 icon={<CheckCircle2 size={12} aria-hidden="true" />}
-                title="Approval record"
+                title="Evaluation record"
                 hint="Stored on the request and visible to the employee."
               />
               <div className="mt-3">
@@ -1320,7 +2040,7 @@ export function IssuanceEvaluateDialog({
                   <textarea
                     value={remarks}
                     onChange={(e) => setRemarks(e.target.value)}
-                    placeholder="Approval remarks — recorded on the request…"
+                    placeholder="Evaluation remarks — recorded on the request…"
                     rows={2}
                     className="border-input placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 flex w-full rounded-md border bg-transparent px-3 py-2 text-sm shadow-xs outline-none focus-visible:ring-[3px]"
                   />
@@ -1330,19 +2050,62 @@ export function IssuanceEvaluateDialog({
           ) : null}
         </div>
 
-        {/* Pinned footer: live summary + actions. */}
+        {/* Pinned footer: one next action at a time. */}
         <div className="flex shrink-0 flex-col gap-2 border-t border-navy-100 bg-slate-50/80 px-5 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <p className="text-[11px] leading-snug text-navy-500">{footerHint}</p>
+          <p className="text-[11px] leading-snug text-navy-500">{stepHint}</p>
           <DialogFooter className="gap-2">
-            <ActionButton
-              type="button"
-              disabled={!canSubmit || saving}
-              onClick={() => submit()}
-              loadingLabel={isForIssuance ? "Assigning…" : "Saving…"}
-              className="h-6 gap-1.5 rounded-[4px] border border-yellow-500 bg-yellow-500 px-3 text-xs font-semibold text-navy-900 hover:bg-yellow-400"
-            >
-              {isForIssuance ? `Prepare ${docType} & assign` : "Keep in stock"}
-            </ActionButton>
+            {mode === "approve-request" && onReject ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={onReject}
+                disabled={saving}
+                className="h-6 gap-1 rounded-[4px] border-red-200 px-3 text-xs font-semibold text-red-700 hover:bg-red-50 hover:text-red-800"
+              >
+                <X size={13} aria-hidden="true" />
+                Reject
+              </Button>
+            ) : null}
+            {currentStep > 1 ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={goBack}
+                className="h-6 gap-1 rounded-[4px] px-3 text-xs font-semibold"
+              >
+                <ChevronLeft size={14} aria-hidden="true" />
+                Back
+              </Button>
+            ) : null}
+            {!isLastStep ? (
+              <ActionButton
+                type="button"
+                disabled={!stepReady}
+                onClick={goNext}
+                className="h-6 gap-1.5 rounded-[4px] border border-yellow-500 bg-yellow-500 px-3 text-xs font-semibold text-navy-900 hover:bg-yellow-400"
+              >
+                Next
+                <ChevronRight size={14} aria-hidden="true" />
+              </ActionButton>
+            ) : (
+              <ActionButton
+                type="button"
+                disabled={!canSubmit || saving}
+                onClick={() => submit()}
+                loadingLabel={
+                  isForIssuance
+                    ? isTransferRequest
+                      ? "Transferring…"
+                      : "Assigning…"
+                    : "Saving…"
+                }
+                className="h-6 gap-1.5 rounded-[4px] border border-yellow-500 bg-yellow-500 px-3 text-xs font-semibold text-navy-900 hover:bg-yellow-400"
+              >
+                {isForIssuance
+                  ? `Prepare ${docType} & ${isTransferRequest ? "transfer" : "assign"}`
+                  : "Keep in stock"}
+              </ActionButton>
+            )}
           </DialogFooter>
         </div>
       </DialogContent>
@@ -1355,7 +2118,9 @@ function ItemRowEditor({
   row,
   calc,
   items,
+  lockedKind,
   removable,
+  readOnly,
   onChange,
   onRemove,
 }: {
@@ -1370,87 +2135,221 @@ function ItemRowEditor({
     effUnit: number | null;
     needsOverride: boolean;
     lineTotal: number;
-    docType: "PAR" | "ICS";
+    docType: IssuanceDocType;
     qtyValid: boolean;
     costValid: boolean;
     assignable: boolean;
     disabledReason: string | null;
   };
   items: IssuanceAssetOption[];
+  /** Fixes the item type when opened from the Assets or Stocks page. */
+  lockedKind?: "asset" | "stock";
   removable: boolean;
+  /** Request approvals show the requester's lines exactly as filed. */
+  readOnly?: boolean;
   onChange: (key: number, patch: Partial<EvalRow>) => void;
   onRemove: (key: number) => void;
 }) {
+  const rowKind = calc.picked?.kind ?? lockedKind ?? row.kind;
   return (
-    <div className="grid gap-3 rounded-lg border border-navy-100 bg-slate-50/40 p-3 sm:col-span-2 sm:grid-cols-2">
-      <div className="flex items-center justify-between sm:col-span-2">
+    <div className="grid gap-3 rounded-lg border border-navy-100 bg-white p-3.5 shadow-[0_1px_2px_rgba(16,24,40,0.05)] md:grid-cols-12">
+      <div className="flex flex-wrap items-center justify-between gap-2 md:col-span-12">
         <span className="text-xs font-bold uppercase tracking-[0.1em] text-navy-700">
           Item {index + 1}
         </span>
-        {removable ? (
-          <button
-            type="button"
-            className="cursor-pointer text-xs font-medium text-red-700 hover:underline"
-            onClick={() => onRemove(row.key)}
-          >
-            Remove
-          </button>
-        ) : null}
+        <div className="flex items-center gap-3">
+          {lockedKind || readOnly ? (
+            <span className="rounded-md bg-navy-50 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-navy-700 ring-1 ring-inset ring-navy-200">
+              {(lockedKind ?? rowKind) === "stock" ? "Stock" : "Asset"}
+            </span>
+          ) : (
+            <div className="inline-flex w-fit overflow-hidden rounded-md border border-navy-200 bg-white p-0.5">
+              {(["asset", "stock"] as const).map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  aria-pressed={rowKind === k}
+                  onClick={() => {
+                    if (rowKind === k) return;
+                    onChange(row.key, {
+                      kind: k,
+                      itemId: "",
+                      quantity: "1",
+                      override: "",
+                    });
+                  }}
+                  className={cn(
+                    "rounded px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide transition-colors",
+                    rowKind === k
+                      ? "bg-yellow-500 text-navy-900"
+                      : "text-navy-600 hover:bg-navy-50"
+                  )}
+                >
+                  {k === "asset" ? "Asset" : "Stock"}
+                </button>
+              ))}
+            </div>
+          )}
+          {removable ? (
+            <button
+              type="button"
+              className="cursor-pointer text-xs font-medium text-red-700 hover:underline"
+              onClick={() => onRemove(row.key)}
+            >
+              Remove
+            </button>
+          ) : null}
+        </div>
       </div>
-      <div className="grid gap-1.5 sm:col-span-2">
+      <div className="grid content-start gap-1.5 md:col-span-5">
         <Label>
-          Asset / Stock <span className="text-red-600">*</span>
+          {lockedKind === "stock"
+            ? "Stock item"
+            : lockedKind === "asset"
+              ? "Asset"
+              : "Asset / Stock"}{" "}
+          {readOnly ? null : <span className="text-red-600">*</span>}
         </Label>
+        {readOnly ? (
+          <div className="flex min-h-9 items-center rounded-md border border-navy-100 bg-navy-50/40 px-3 py-2 text-sm font-medium text-navy-900">
+            <span className="truncate">
+              {calc.picked
+                ? (calc.picked.account_code ?? calc.picked.label)
+                : row.lineDesc || "Item no longer available"}
+            </span>
+          </div>
+        ) : (
         <Select
           value={row.itemId}
           onValueChange={(v) =>
-            onChange(row.key, { itemId: v, quantity: "1", override: "" })
+            onChange(row.key, {
+              kind: rowKind,
+              itemId: v,
+              quantity: "1",
+              override: "",
+            })
           }
         >
           <SelectTrigger className="w-full">
             {(() => {
               const selected =
-                items.find((i) => i.id === row.itemId) ?? null;
+                items.find((i) => i.id === row.itemId && i.kind === rowKind) ??
+                items.find((i) => i.id === row.itemId) ??
+                null;
               return selected ? (
                 <span className="truncate">
                   {selected.account_code ?? selected.label}
                 </span>
               ) : (
-                <SelectValue placeholder="Select item to issue" />
+                <SelectValue
+                  placeholder={
+                    rowKind === "stock"
+                      ? "Select stock lot to issue"
+                      : "Select asset to issue"
+                  }
+                />
               );
             })()}
           </SelectTrigger>
           <SelectContent className="pgso-no-scrollbar">
-            {items.map((a) => (
-              <SelectItem
-                key={a.id}
-                value={a.id}
-                disabled={a.disabledReason != null}
-              >
-                <span className="flex w-full items-center justify-between gap-4">
-                  <span className="truncate">{a.label}</span>
-                  <span
-                    className={cn(
-                      "shrink-0 text-[10px] font-semibold uppercase tracking-wide",
-                      a.disabledReason ? "text-red-600" : "text-navy-500"
-                    )}
-                  >
-                    {a.kind === "stock" ? "Stock" : "Asset"}
-                    {" · "}
-                    {availabilityLabel(a)}
+            {items
+              .filter((a) => a.kind === rowKind)
+              .map((a) => (
+                <SelectItem
+                  key={a.id}
+                  value={a.id}
+                  disabled={a.disabledReason != null}
+                >
+                  <span className="flex w-full items-center justify-between gap-4">
+                    <span className="truncate">{a.label}</span>
+                    <span
+                      className={cn(
+                        "shrink-0 text-[10px] font-semibold uppercase tracking-wide",
+                        a.disabledReason ? "text-red-600" : "text-navy-500"
+                      )}
+                    >
+                      {a.kind === "stock" ? "Stock" : "Asset"}
+                      {" · "}
+                      {availabilityLabel(a)}
+                    </span>
                   </span>
-                </span>
-              </SelectItem>
-            ))}
+                </SelectItem>
+              ))}
+            {items.filter((a) => a.kind === rowKind).length === 0 ? (
+              <p className="px-2 py-3 text-xs text-navy-500">
+                No {rowKind === "stock" ? "stock lots" : "assets"} available.
+              </p>
+            ) : null}
           </SelectContent>
         </Select>
+        )}
       </div>
+      <div className="grid content-start gap-1.5 md:col-span-4">
+        <Label>Item description</Label>
+        {readOnly ? (
+          <div className="flex min-h-9 items-center rounded-md border border-navy-100 bg-navy-50/40 px-3 py-2 text-sm text-navy-900">
+            <span className="truncate">
+              {row.lineDesc || calc.picked?.label || "—"}
+            </span>
+          </div>
+        ) : (
+          <Input
+            className="w-full"
+            value={row.lineDesc}
+            onChange={(e) => onChange(row.key, { lineDesc: e.target.value })}
+            placeholder={calc.picked?.label ?? "Item description on the form"}
+          />
+        )}
+      </div>
+      {calc.kind === "stock" ? (
+        <div className="grid content-start gap-1.5 md:col-span-3">
+          <Label>
+            Quantity (max {calc.onHand}){" "}
+            {readOnly ? null : <span className="text-red-600">*</span>}
+          </Label>
+          {readOnly ? (
+            <div className="flex min-h-9 items-center rounded-md border border-navy-100 bg-navy-50/40 px-3 py-2 text-sm font-medium text-navy-900">
+              {calc.qty}
+            </div>
+          ) : (
+            <Input
+              className="w-full"
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={calc.onHand}
+              step={1}
+              value={row.quantity}
+              onKeyDown={(e) => {
+                if (["-", "+", "e", "E", ".", ","].includes(e.key)) {
+                  e.preventDefault();
+                }
+              }}
+              onChange={(e) =>
+                onChange(row.key, {
+                  quantity: clampQuantity(e.target.value, calc.onHand),
+                })
+              }
+            />
+          )}
+        </div>
+      ) : (
+        <div className="grid content-start gap-1.5 md:col-span-3">
+          <Label>Quantity</Label>
+          <p className="flex h-9 items-center text-xs text-zinc-500">
+            Qty 1 (asset)
+          </p>
+        </div>
+      )}
       {calc.picked ? (
-        <p className="text-xs text-zinc-500 sm:col-span-2">
+        <p className="text-xs text-zinc-500 md:col-span-12">
           {calc.picked.account_code ? `${calc.picked.account_code} · ` : ""}
           {calc.disabledReason ? (
             <span className="font-medium text-red-700">
-              {calc.disabledReason} — pick a substitute
+              {calc.disabledReason}
+              {readOnly
+                ? " — reject this request instead of substituting."
+                : " — pick a substitute"}
             </span>
           ) : calc.kind === "stock" ? (
             calc.onHand <= 0 ? (
@@ -1467,51 +2366,12 @@ function ItemRowEditor({
           {row.lineDesc ? ` · Requested: ${row.lineDesc}` : ""}
         </p>
       ) : row.lineDesc ? (
-        <p className="text-xs text-zinc-500 sm:col-span-2">
+        <p className="text-xs text-zinc-500 md:col-span-12">
           Requested: {row.lineDesc}
         </p>
       ) : null}
-      <div className="grid gap-1.5">
-        <Label>
-          Item description
-        </Label>
-        <Input className="w-full"
-          value={row.lineDesc}
-          onChange={(e) => onChange(row.key, { lineDesc: e.target.value })}
-          placeholder={calc.picked?.label ?? "Item description on the form"}
-        />
-      </div>
-      {calc.kind === "stock" ? (
-        <div className="grid gap-1.5">
-          <Label>
-            Quantity (max {calc.onHand}) <span className="text-red-600">*</span>
-          </Label>
-          <Input className="w-full"
-            type="number"
-            inputMode="numeric"
-            min={1}
-            max={calc.onHand}
-            step={1}
-            value={row.quantity}
-            onKeyDown={(e) => {
-              if (["-", "+", "e", "E", ".", ","].includes(e.key)) {
-                e.preventDefault();
-              }
-            }}
-            onChange={(e) =>
-              onChange(row.key, {
-                quantity: clampQuantity(e.target.value, calc.onHand),
-              })
-            }
-          />
-        </div>
-      ) : (
-        <div className="grid content-end gap-1.5">
-          <p className="text-xs text-zinc-500">Qty 1 (asset)</p>
-        </div>
-      )}
       {calc.needsOverride ? (
-        <div className="grid gap-1.5 sm:col-span-2">
+        <div className="grid gap-1.5 md:col-span-12">
           <Label>
             Unit cost override (required — no cost on record){" "}
             <span className="text-red-600">*</span>
@@ -1526,7 +2386,7 @@ function ItemRowEditor({
           />
         </div>
       ) : null}
-      <p className="text-xs font-medium text-zinc-700 sm:col-span-2">
+      <p className="text-xs font-medium text-zinc-700 md:col-span-12">
         {calc.recordedUnit !== null ? (
           <>
             Unit cost {formatPeso(calc.recordedUnit)}

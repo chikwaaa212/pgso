@@ -22,8 +22,12 @@ export interface SheetProfile {
   cols: number;
   /** 1-indexed header row for LINE_LIST sheets. */
   headerRow: number | null;
-  /** Header match score (signature hits). */
+  /** Header match score (signature/alias hits). */
   headerScore: number;
+  /** Raw header labels for the detected row (empty strings preserved). */
+  headerLabels: string[];
+  /** Stable hash of the normalized header labels, used to reuse mappings. */
+  headerFingerprint: string | null;
   /** Why a sheet was skipped or routed to the matrix parser. */
   skipReason: string | null;
 }
@@ -62,6 +66,10 @@ export interface CanonicalPpmpRow {
   description: string;
   project: string | null;
   type: string | null;
+  /** PAP / program-activity-project code when the workbook has one. */
+  pap_code?: string | null;
+  /** UACS / account code when the workbook has one. */
+  uacs_code?: string | null;
   qty: number | null;
   unit: string | null;
   /**
@@ -72,13 +80,15 @@ export interface CanonicalPpmpRow {
   qty_text?: string | null;
   /** Integer centavos. Lump project budgets carry scope "project-shared". */
   budget_cents: number | null;
-  budget_scope: "line" | "project-shared" | null;
+  budget_scope: "line" | "project-shared" | "inherited" | null;
   price_cents: number | null;
   total_cents: number | null;
   mode: string | null;
   start: string | null;
   end: string | null;
   delivery: string | null;
+  /** 1-based months ticked/amounted in month-column layouts (Jan = 1). */
+  scheduled_months?: number[] | null;
   source_funds: string | null;
   office: string | null;
   fiscal_year: number | null;

@@ -1,0 +1,89 @@
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  width: 100%;
+  min-width: 0;
+}
+
+.frameWrap {
+  position: relative;
+  width: 100%;
+  /* A uniform gutter around the page keeps the left and right margins equal
+     no matter how the browser's PDF viewer lays out the document. */
+  padding: 12px;
+  border-radius: 8px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.frame {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: clamp(520px, 74vh, 1040px);
+  border: 1px solid var(--color-navy-200, #cbd5e1);
+  border-radius: 4px;
+  background: #ffffff;
+}
+
+.loading {
+  position: absolute;
+  inset: 12px;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  border-radius: 4px;
+  background: #f8fafc;
+  color: var(--color-navy-600, #475569);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.spinner {
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  border: 2px solid #cbd5e1;
+  border-top-color: #334155;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.hint {
+  margin: 0;
+  text-align: center;
+  font-size: 0.6875rem;
+  color: var(--color-navy-500, #64748b);
+}
+
+.hint a {
+  color: var(--color-navy-700, #334155);
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+.dot {
+  padding: 0 0.375rem;
+}
+
+@media print {
+  .frame {
+    height: 100vh;
+    border: 0;
+  }
+
+  .loading,
+  .hint {
+    display: none;
+  }
+}

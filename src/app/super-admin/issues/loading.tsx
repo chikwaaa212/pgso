@@ -6,23 +6,20 @@ import docs from "@/app/personnel/issues/page.module.css";
 
 /**
  * Super-admin issues skeleton — mirrors SuperAdminIssuesPage 1:1 (header with
- * Issue + Refresh actions, three summary tiles, Issued / Completed tab strip,
- * then the ledger card with its toolbar and issued-lines table) so content
- * swaps in without layout shift.
+ * Issue + Refresh actions, Issued / Completed tab strip, then the ledger card
+ * with its toolbar and issued-lines table) so content swaps in without layout
+ * shift.
  */
 
 const ISSUED_HEADERS = [
-  "Doc",
   "No.",
   "Employee (received by)",
   "Logged By",
   "Account Code",
-  "Article",
-  "Account Title",
-  "Asset Type",
   "Qty",
   "Date",
   "QR record",
+  "Document",
 ] as const;
 
 function TextPulse({ className }: { className: string }) {
@@ -53,22 +50,6 @@ export default function IssuesLoading() {
           <div className="h-6 w-24 animate-pulse rounded-[4px] bg-yellow-200" />
           <div className="h-6 w-20 animate-pulse rounded-[4px] bg-yellow-200" />
         </div>
-      </div>
-
-      {/* Summary tiles */}
-      <div className={stockStyles.summary} aria-hidden="true">
-        {Array.from({ length: 3 }).map((_, i) => (
-          <div key={i} className={stockStyles.summaryCard}>
-            <span className={stockStyles.summaryIcon}>
-              <span className="h-4 w-4 animate-pulse rounded bg-navy-200" />
-            </span>
-            <div className={stockStyles.summaryBody}>
-              <TextPulse className="h-3 w-24" />
-              <TextPulse className="mt-1 h-6 w-12" />
-              <TextPulse className="mt-1 h-3 w-36" />
-            </div>
-          </div>
-        ))}
       </div>
 
       {/* View tabs */}
@@ -108,9 +89,6 @@ export default function IssuesLoading() {
               {Array.from({ length: 10 }).map((_, r) => (
                 <tr key={r} style={{ opacity: 1 - r * 0.05 }}>
                   <td>
-                    <div className="h-[22px] w-14 animate-pulse rounded-full bg-navy-100" />
-                  </td>
-                  <td>
                     <TextPulse className="h-3.5 w-20" />
                   </td>
                   <td>
@@ -123,15 +101,6 @@ export default function IssuesLoading() {
                     <TextPulse className="h-3.5 w-20" />
                   </td>
                   <td>
-                    <TextPulse className="h-3.5 w-24" />
-                  </td>
-                  <td>
-                    <TextPulse className="h-3.5 w-24" />
-                  </td>
-                  <td>
-                    <TextPulse className="h-3.5 w-24" />
-                  </td>
-                  <td>
                     <TextPulse className="h-3.5 w-8" />
                   </td>
                   <td>
@@ -140,6 +109,11 @@ export default function IssuesLoading() {
                   <td>
                     <span className={docs.actionCell}>
                       <span className="inline-flex h-6 w-20 animate-pulse rounded-[4px] bg-yellow-200" />
+                    </span>
+                  </td>
+                  <td>
+                    <span className={docs.actionCell}>
+                      <span className="inline-flex h-6 w-20 animate-pulse rounded-[4px] bg-navy-100" />
                     </span>
                   </td>
                 </tr>

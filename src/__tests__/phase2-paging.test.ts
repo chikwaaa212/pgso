@@ -133,7 +133,6 @@ describe("users + logs Page readers", () => {
 
 describe("converted pages fetch windows, not snapshots", () => {
   for (const [file, fetcher] of [
-    ["../app/super-admin/issuances/page.tsx", "browseIssuancesPage"],
     ["../app/super-admin/users/page.tsx", "getUsersPage"],
     ["../app/super-admin/logs/page.tsx", "getLogsPage"],
     ["../app/super-admin/stocks/page.tsx", "getInventoryPage"],
@@ -193,7 +192,7 @@ describe("converted pages fetch windows, not snapshots", () => {
     );
     // The shared deliveries list offers Log delivery in both portals.
     assert.match(
-      src("../app/personnel/deliveries/page.tsx"),
+      src("../app/personnel/deliveries/delivery-table.tsx"),
       /LogDeliveryModal/
     );
     // Row actions are gated per record: admins only act on deliveries they
@@ -202,7 +201,13 @@ describe("converted pages fetch windows, not snapshots", () => {
       src("../app/personnel/inspections/page.tsx"),
       /canManage && isEditable/
     );
+    // The Action column no longer carries a separate "View Details" trigger;
+    // clicking a row opens the inspection history dialog instead.
     assert.match(
+      src("../app/personnel/inspections/page.tsx"),
+      /InspectionHistoryDialog/
+    );
+    assert.doesNotMatch(
       src("../app/personnel/inspections/page.tsx"),
       /ViewInspectionDialog/
     );

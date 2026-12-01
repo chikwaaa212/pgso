@@ -51,14 +51,6 @@ export default function DeliveriesLoading() {
         <div>
           <h1 className={styles.title}>Deliveries</h1>
         </div>
-        <div className={styles.actions} aria-hidden="true">
-          <span className={styles.actionSecondary} style={{ height: 24 }}>
-            Export (soon)
-          </span>
-          <span className={styles.actionPrimary} style={{ height: 24 }}>
-            Log delivery
-          </span>
-        </div>
       </div>
 
       <Card className={styles.panel}>

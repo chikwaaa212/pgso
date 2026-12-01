@@ -23,7 +23,7 @@ function normalizeStatus(value: unknown): string {
   if (!value) return "available";
   const lower = String(value).toLowerCase().trim();
   if (lower.includes("unservice") || lower.includes("retired") || lower.includes("disposed")) {
-    return "retired";
+    return "disposed";
   }
   return "available";
 }

@@ -12,7 +12,8 @@ export type DocumentsTabKey =
   | "repairs"
   | "iar"
   | "par"
-  | "ics";
+  | "ics"
+  | "ris";
 
 type ColumnKind =
   | "mono"
@@ -106,6 +107,17 @@ export const DOCUMENT_COLUMNS: Record<DocumentsTabKey, Column[]> = {
     { header: "More", kind: "link" },
   ],
   ics: [
+    { header: "Document no.", kind: "mono" },
+    { header: "Employee", kind: "text" },
+    { header: "Item", kind: "text" },
+    { header: "Qty", kind: "num" },
+    { header: "Total", kind: "num" },
+    { header: "Date", kind: "text" },
+    { header: "Generated", kind: "text" },
+    { header: "Report", kind: "action" },
+    { header: "More", kind: "link" },
+  ],
+  ris: [
     { header: "Document no.", kind: "mono" },
     { header: "Employee", kind: "text" },
     { header: "Item", kind: "text" },

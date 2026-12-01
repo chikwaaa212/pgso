@@ -94,21 +94,13 @@ describe("getAdminDocumentsTabPage: per-tab server windows", () => {
   });
 });
 
-describe("super-admin documents page: server windows, no client filter", () => {
+describe("super-admin documents page: shares the personnel page", () => {
   const page = src("../app/super-admin/documents/page.tsx");
-  it("fetches one tab window + counts, not the 8x500 snapshot", () => {
-    assert.match(page, /getAdminDocumentsTabPage/);
-    assert.match(page, /getDocumentsCounts/);
-    assert.ok(!/browseDeliveryDocuments\(\)/.test(page), "no full-list snapshot");
-    assert.ok(!/browseAssets\(\)/.test(page), "no full-registry fetch");
-  });
-  it("matches the personnel library layout and receipt overlays", () => {
-    // The admin page mirrors personnel exactly: no admin-only Logged By
-    // columns, one bounded tab window, and admin-scoped receipt readers.
+  it("re-exports the 4-tab personnel documents page", () => {
+    assert.match(page, /@\/app\/personnel\/documents\/page/);
+    // No bespoke 8-tab admin document library any more.
+    assert.ok(!/getAdminDocumentsTabPage/.test(page));
     assert.ok(!page.includes("logged_by"), "no admin-only Logged By columns");
-    assert.match(page, /FETCH_LIMIT/);
-    assert.match(page, /browseDelivery\(deliveryId\)/);
-    assert.match(page, /browseIssuance\(row\.id\)/);
   });
 });
 

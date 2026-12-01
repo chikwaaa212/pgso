@@ -190,30 +190,27 @@
   background-color: var(--color-navy-100);
 }
 
-/* Issued (assigned) rows — blue tint so handed-out assets read at a
-   glance. Selected yellow always wins (rows get one or the other). */
-.issuedRow {
-  cursor: pointer;
-  background-color: #dbeafe;
-}
-
-.issuedRow:hover {
-  background-color: #bfdbfe;
-}
-
+/* Selected / deep-linked row — a soft amber tint (not a solid band) so the
+   row the reader just came for is easy to spot without shouting. The td rules
+   need !important because the Stocks table paints its own hover background. */
 .selectedRow {
   cursor: pointer;
-  background-color: var(--color-yellow-500);
+  background-color: var(--color-yellow-100);
   color: var(--color-navy-900);
-}
-
-.selectedRow:hover {
-  background-color: var(--color-yellow-500);
 }
 
 .selectedRow td {
+  background-color: var(--color-yellow-100) !important;
   color: var(--color-navy-900);
-  border-bottom-color: rgba(27, 42, 74, 0.25);
+}
+
+.selectedRow td:first-child {
+  box-shadow: inset 3px 0 0 var(--color-yellow-500);
+}
+
+.selectedRow:hover,
+.selectedRow:hover td {
+  background-color: #fde68a !important;
 }
 
 .selectedRow .property {
@@ -1270,6 +1267,7 @@
   text-align: left;
 }
 
+/* Still used by the Stocks tables, which share this stylesheet. */
 .cType {
   width: 8%;
   text-align: left;
@@ -1277,7 +1275,7 @@
 
 /* Asset Title takes the widest data share and truncates with an ellipsis. */
 .cTitle {
-  width: 17%;
+  width: 20%;
   text-align: left;
 }
 
@@ -1301,23 +1299,34 @@
   text-align: left;
 }
 
-/* Actions takes the last share and pins its buttons to the right edge.
-   25% keeps View + Assign + QR on ONE line without clipping. */
+/* QR gets its own column so the labelled View QR button never crowds
+   View / Assign. */
+.cQr {
+  width: 12%;
+  text-align: center;
+}
+
+/* Actions takes the last share and pins View + Assign to the right edge. */
 .cActions {
-  width: 21%;
+  width: 18%;
   text-align: right;
   white-space: nowrap;
 }
 
 .tableFit thead th.cActions,
-.tableFit tbody td.cActions {
-  text-align: right;
+.tableFit tbody td.cActions,
+.tableFit thead th.cQr,
+.tableFit tbody td.cQr {
   overflow: visible;
 }
 
-/* Phones: eight fixed-share columns cannot shrink below the three action
-   buttons, so the rightmost actions were being clipped by the card. Keep the
-   columns readable and let the table scroll inside its card instead. */
+.tableFit thead th.cActions,
+.tableFit tbody td.cActions {
+  text-align: right;
+}
+
+/* Phones: fixed-share columns cannot shrink below the action buttons, so the
+   table keeps a readable minimum width and scrolls inside its card instead. */
 @media (max-width: 767px) {
   .tableFit {
     overflow-x: auto;
@@ -1330,32 +1339,35 @@
   }
 }
 
-/* Narrow screens: give Actions enough room for the three buttons while the
-   data columns keep an even share. */
+/* Narrow screens: give Actions enough room for both buttons while the data
+   columns keep an even share. */
 @media (max-width: 1100px) {
   .cCode {
-    width: 11%;
+    width: 10%;
   }
   .cType {
     width: 7%;
   }
   .cTitle {
-    width: 14%;
+    width: 15%;
   }
   .cQty {
     width: 8%;
   }
   .cAvailability {
-    width: 10%;
-  }
-  .cAssignee {
-    width: 12%;
-  }
-  .cStatus {
     width: 9%;
   }
+  .cAssignee {
+    width: 11%;
+  }
+  .cStatus {
+    width: 8%;
+  }
+  .cQr {
+    width: 12%;
+  }
   .cActions {
-    width: 29%;
+    width: 27%;
   }
 }
 
@@ -1462,6 +1474,54 @@
 .rowAction:disabled {
   opacity: 0.35;
   cursor: default;
+}
+
+/* Unserviceable rows swap Assign for a red-tinted Dispose action. */
+.rowActionDanger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3125rem;
+  flex-shrink: 0;
+  height: 1.5rem;
+  padding-inline: 0.625rem;
+  border: 1px solid rgba(220, 38, 38, 0.45);
+  border-radius: 4px;
+  background-color: rgba(220, 38, 38, 0.1);
+  color: #b91c1c;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s, opacity 0.15s;
+}
+
+.rowActionDanger:hover:not(:disabled) {
+  background-color: rgba(220, 38, 38, 0.18);
+  border-color: rgba(220, 38, 38, 0.65);
+}
+
+.rowActionDanger:focus-visible {
+  outline: 2px solid #b91c1c;
+  outline-offset: 2px;
+}
+
+.rowActionDanger:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* Inline error shown when a disposal write fails after the optimistic patch. */
+.disposeError {
+  margin: 0.5rem 0 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid rgba(220, 38, 38, 0.35);
+  border-radius: 4px;
+  background-color: rgba(220, 38, 38, 0.08);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #b91c1c;
 }
 
 .rowIconAction {

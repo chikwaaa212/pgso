@@ -6,50 +6,9 @@ import { invalidationFor } from "../lib/cache-invalidation";
 const src = (p: string) =>
   readFileSync(new URL(p, import.meta.url), "utf8");
 
-describe("Phase 0A: PPMP file list cached scoped, busted on write", () => {
-  const actions = src("../app/personnel/ppmp/actions.ts");
-  const fnBody = (name: string) => {
-    const start = actions.indexOf(`export async function ${name}`);
-    assert.ok(start >= 0, `${name} present`);
-    const next = actions.indexOf("export async function", start + 10);
-    return actions.slice(start, next < 0 ? undefined : next);
-  };
-  it("listPpmpFiles reads through scoped cache (30s, per-caller isolation)", () => {
-    const body = fnBody("listPpmpFiles");
-    assert.match(body, /withScopedCache\("ppmp:files", 30/);
-    // Auth gate stays BEFORE the cache read (never serve cache to guests).
-    assert.ok(
-      body.indexOf("getPersonnelScope") < body.indexOf("withScopedCache"),
-      "scope check must precede the cache read"
-    );
-  });
-  it("listPpmpFiles never throws (outer catch returns [])", () => {
-    const body = fnBody("listPpmpFiles");
-    assert.match(body, /catch[\s\S]*console\.error\("\[listPpmpFiles\]"[\s\S]*return \[\]/);
-  });
-  it("import + delete bust the ppmp: prefix (narrow, not blanket)", () => {
-    assert.match(actions, /bustCachePrefixes\(\["ppmp:"\]\)/);
-    assert.ok(!/bustPersonnelCache\(\)/.test(actions), "blanket bust must be gone from ppmp writes");
-    // Both write paths funnel through the file-local helper.
-    assert.strictEqual(
-      (actions.match(/revalidatePath\("\/personnel\/ppmp"\)/g) ?? []).length,
-      2,
-      "import + delete must both invalidate"
-    );
-  });
-  it("analysis status polling stays uncached (live job tracker)", () => {
-    const analytics = src("../app/personnel/ppmp/analytics/actions.ts");
-    for (const name of ["getAnalysisStatus", "getAnalysisResult"]) {
-      const start = analytics.indexOf(`export async function ${name}`);
-      assert.ok(start >= 0, `${name} present`);
-      const next = analytics.indexOf("export async function", start + 10);
-      const body = analytics.slice(start, next < 0 ? undefined : next);
-      assert.ok(
-        !/withCache|withScopedCache/.test(body),
-        `${name} must stay uncached (live poll)`
-      );
-    }
-  });
+describe("Phase 0A: PPMP invalidation scope", () => {
+  // The Excel-import PPMP routes were removed; the system-data plan keeps the
+  // same narrow invalidation scope so issuance/request/asset writes refresh it.
   it("invalidation map documents the ppmp scope", () => {
     assert.deepStrictEqual(invalidationFor("ppmp")?.server, ["ppmp:"]);
   });

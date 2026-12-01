@@ -61,6 +61,8 @@ export function SuperAdminChrome({
             pendingRequests={pendingRequests}
             pendingRepairs={pendingRepairs}
             totalDocuments={totalDocuments}
+            userName={userName}
+            userDetail={userDetail}
           />
         )}
         <div className={layoutStyles.main}>{children}</div>

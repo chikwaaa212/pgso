@@ -5,10 +5,8 @@ import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
   ArrowUpRight,
-  Boxes,
   ChevronRight,
   CircleSlash,
-  Layers3,
   PackageSearch,
   QrCode,
   Send,
@@ -36,6 +34,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { TablePager } from "@/components/personnel/TablePager";
+import { AddStockDialog } from "@/components/personnel/AddStockDialog";
 import { EmptySearchState } from "@/components/personnel/EmptySearchState";
 import { ActionButton } from "@/components/ui/action-button";
 import { getInventoryPage, getInventoryStats } from "@/app/personnel/stocks/actions";
@@ -400,14 +399,6 @@ function SuperAdminInventoryContent() {
   const [qrLoading, setQrLoading] = useState(false);
   const [assigneeRow, setAssigneeRow] = useState<InventoryRow | null>(null);
 
-  const selectedRow = selectedId
-    ? (rows.find((r) => r.id === selectedId) ?? null)
-    : null;
-  const selectedAssignReason = selectedRow
-    ? assetOptionDisabledReason({ source: "stock", quantity: selectedRow.quantity })
-    : null;
-  const selectedAssignable = selectedRow !== null && selectedAssignReason === null;
-
   // Deep link from a Recommendation ("Open inventory"): show the ledger tab,
   // select the referenced SKU and scroll it into view. The link also carries
   // `q`, so the server window is already narrowed to the item.
@@ -479,91 +470,33 @@ function SuperAdminInventoryContent() {
       <header className={styles.header}>
         <div>
           <h1 className={styles.title}>Stocks</h1>
-          <p className={styles.subtitle}>
-            Inventory is filled automatically by passed inspections.
-          </p>
         </div>
-        <div className={styles.tabs} role="tablist" aria-label="Stocks sections">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "ledger"}
-            className={styles.tab}
-            data-active={tab === "ledger"}
-            onClick={() => setTab("ledger")}
-          >
-            Stock ledger
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "threshold"}
-            className={styles.tab}
-            data-active={tab === "threshold"}
-            onClick={() => setTab("threshold")}
-          >
-            Threshold configuration
-          </button>
+        <div className={styles.headerActions}>
+          <AddStockDialog onSaved={reload} />
+          <div className={styles.tabs} role="tablist" aria-label="Stocks sections">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "ledger"}
+              className={styles.tab}
+              data-active={tab === "ledger"}
+              onClick={() => setTab("ledger")}
+            >
+              Stock ledger
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "threshold"}
+              className={styles.tab}
+              data-active={tab === "threshold"}
+              onClick={() => setTab("threshold")}
+            >
+              Threshold configuration
+            </button>
+          </div>
         </div>
       </header>
-
-      {/* ── Summary tiles ─────────────────────────────────────────────── */}
-      <div className={styles.summary}>
-        <div className={styles.summaryCard}>
-          <span className={styles.summaryIcon} aria-hidden="true">
-            <Boxes size={16} />
-          </span>
-          <div className={styles.summaryBody}>
-            <p className={styles.summaryLabel}>Stock lines</p>
-            <p className={styles.summaryValue}>{statsData ? fmtNumber(stats.skus) : "—"}</p>
-            <p className={styles.summaryMeta}>Distinct items in the ledger</p>
-          </div>
-        </div>
-
-        <div className={styles.summaryCard}>
-          <span className={styles.summaryIcon} aria-hidden="true">
-            <Layers3 size={16} />
-          </span>
-          <div className={styles.summaryBody}>
-            <p className={styles.summaryLabel}>Units on hand</p>
-            <p className={styles.summaryValue}>{statsData ? fmtNumber(stats.units) : "—"}</p>
-            <p className={styles.summaryMeta}>Total quantity across all items</p>
-          </div>
-        </div>
-
-        <div
-          className={styles.summaryCard}
-          data-tone={attention > 0 ? (stats.out + stats.critical > 0 ? "bad" : "warn") : undefined}
-        >
-          <span className={styles.summaryIcon} aria-hidden="true">
-            <TriangleAlert size={16} />
-          </span>
-          <div className={styles.summaryBody}>
-            <p className={styles.summaryLabel}>Needs replenishment</p>
-            <p className={styles.summaryValue}>{statsData ? fmtNumber(attention) : "—"}</p>
-            <p className={styles.summaryMeta}>
-              {attention > 0
-                ? stats.out > 0
-                  ? `${fmtNumber(stats.out)} out of stock · ${fmtNumber(stats.low + stats.critical)} low or critical`
-                  : `${fmtNumber(stats.low + stats.critical)} at or below threshold`
-                : "All items are above threshold"}
-            </p>
-          </div>
-        </div>
-
-        <div className={styles.summaryCard} data-tone={stats.none > 0 ? "info" : undefined}>
-          <span className={styles.summaryIcon} aria-hidden="true">
-            <SlidersHorizontal size={16} />
-          </span>
-          <div className={styles.summaryBody}>
-            <p className={styles.summaryLabel}>Missing threshold</p>
-            <p className={styles.summaryValue}>{statsData ? fmtNumber(stats.none) : "—"}</p>
-            <p className={styles.summaryMeta}>
-              {stats.none > 0 ? "Set a reorder point below to enable alerts" : "Every item has a reorder point"}
-            </p>
-          </div>
-        </div>
-      </div>
 
       {/* ── Inline stock alert banner ─────────────────────────────────── */}
       {showAlert ? (
@@ -673,23 +606,6 @@ function SuperAdminInventoryContent() {
                   Clear
                 </button>
               ) : null}
-              <ActionButton
-                type="button"
-                disabled={!selectedAssignable}
-                title={
-                  selectedId !== null && !selectedAssignable
-                    ? `Cannot assign — ${(selectedAssignReason ?? "unavailable").toLowerCase()}`
-                    : "Issue the selected stock item to an employee"
-                }
-                onClick={() => {
-                  setPresetAssetId(selectedId);
-                  setIssuanceOpen(true);
-                }}
-                className={YELLOW_BTN}
-              >
-                <Send size={13} aria-hidden="true" />
-                Issue / Assign
-              </ActionButton>
             </div>
           </div>
 
@@ -1226,6 +1142,7 @@ function SuperAdminInventoryContent() {
           }}
           mode="direct"
           presetAssetId={presetAssetId}
+          lockedKind="stock"
           onFailure={reload}
           onSuccess={() => {
             setIssuanceOpen(false);

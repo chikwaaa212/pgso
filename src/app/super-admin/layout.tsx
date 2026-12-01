@@ -53,8 +53,18 @@ export default async function SuperAdminLayout({
         </Suspense>
       }
       sidebar={
-        <Suspense fallback={<SuperAdminSidebar />}>
-          <SuperAdminSidebarLoader />
+        <Suspense
+          fallback={
+            <SuperAdminSidebar
+              userName={navbarUser.name}
+              userDetail={navbarUser.detail}
+            />
+          }
+        >
+          <SuperAdminSidebarLoader
+            userName={navbarUser.name}
+            userDetail={navbarUser.detail}
+          />
         </Suspense>
       }
     >

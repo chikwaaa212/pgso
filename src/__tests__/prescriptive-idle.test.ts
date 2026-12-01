@@ -65,9 +65,15 @@ describe('prescriptive idle rules', () => {
   })
 
   it('flags an available unassigned asset older than 180 days', () => {
-    const rows = buildIdleRecommendations([asset()], [], '/personnel', NOW)
+    const rows = buildIdleRecommendations(
+      [asset({ propertyNumber: '10604010', qrCode: 'PGSO-2024-0002' })],
+      [],
+      '/personnel',
+      NOW
+    )
     assert.equal(rows[0].rule, 'IDLE_AVAILABLE')
     assert.equal(rows[0].priority, 'medium')
+    assert.equal(rows[0].identifier, 'PGSO-2024-0002')
     // Age is measured from the recorded acquisition date, not from the moment
     // the asset became unassigned — the wording must not claim otherwise.
     assert.match(rows[0].reason, /available and unassigned/)
@@ -95,7 +101,7 @@ describe('prescriptive idle rules', () => {
       [
         asset({ assignedTo: 'u1', assignedToName: 'Ana Cruz' }),
         asset({ id: 'a2', status: 'in use' }),
-        asset({ id: 'a3', status: 'retired' }),
+        asset({ id: 'a3', status: 'disposed' }),
       ],
       [],
       '/personnel',

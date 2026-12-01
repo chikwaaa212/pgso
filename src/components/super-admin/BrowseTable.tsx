@@ -23,7 +23,7 @@ export interface BrowseColumn<T> {
 export function toneFor(status: string | null | undefined): "ok" | "warn" | "bad" | "info" {
   const s = (status ?? "").trim().toLowerCase();
   if (["completed", "passed", "available", "approved", "active", "healthy", "ok"].includes(s)) return "ok";
-  if (["failed", "rejected", "retired", "inactive", "out of stock", "out", "critical"].includes(s)) return "bad";
+  if (["failed", "rejected", "retired", "disposed", "inactive", "out of stock", "out", "critical"].includes(s)) return "bad";
   if (["pending", "partial", "low stock", "low", "in_progress", "in progress", "in use", "maintenance"].includes(s))
     return "warn";
   return "info";

@@ -14,6 +14,7 @@ function revalidatePath(path: string) {
 import { writeAuditLog } from '@/lib/audit'
 import { stockInspectionItems } from '@/lib/stock'
 import { findCatalogEntry, resolveUnitName } from '@/lib/master-data'
+import { isAccountCode, randomAccountCode } from '@/lib/account-code'
 import prisma from '@/lib/prisma'
 
 /** One employee a stock item was issued to (PAR/ICS), newest first. */
@@ -80,19 +81,24 @@ export interface InventoryPageOpts {
 }
 
 /**
- * Restricts inventory rows to items a passed inspection moved into stocks.
- * Inventory is an aggregated ledger keyed by (item_name, unit) — the same
- * pair `stockInspectionItems` matches on — so an EXISTS over the delivery
- * items of passed inspections identifies exactly the rows stocking created.
+ * Restricts inventory rows to stock the personnel ledger should show:
+ * items a passed inspection moved into stocks, plus lines added directly
+ * from the Stocks page (`delivery_kind = 'manual'`). Inventory is an
+ * aggregated ledger keyed by (item_name, unit) — the same pair
+ * `stockInspectionItems` matches on — so an EXISTS over the delivery items
+ * of passed inspections identifies exactly the rows stocking created.
  */
 function passedSourceSql(Prisma: typeof import('@prisma/client').Prisma) {
-  return Prisma.sql`EXISTS (
-    SELECT 1
-    FROM delivery_items di
-    JOIN inspections i ON i.delivery_id = di.delivery_id
-    WHERE i.result = 'passed'
-      AND lower(di.item_name) = lower(inventory.item_name)
-      AND di.unit IS NOT DISTINCT FROM inventory.unit
+  return Prisma.sql`(
+    EXISTS (
+      SELECT 1
+      FROM delivery_items di
+      JOIN inspections i ON i.delivery_id = di.delivery_id
+      WHERE i.result = 'passed'
+        AND lower(di.item_name) = lower(inventory.item_name)
+        AND di.unit IS NOT DISTINCT FROM inventory.unit
+    )
+    OR inventory.delivery_kind = 'manual'
   )`
 }
 
@@ -189,7 +195,12 @@ export async function getInventoryStats(
       const { Prisma } = await import('@prisma/client')
       const conds: InstanceType<typeof Prisma.Sql>[] = []
       if (passedOnly) conds.push(passedSourceSql(Prisma))
-      if (kind !== 'all') conds.push(Prisma.sql`delivery_kind = ${kind}`)
+      if (kind === 'stock') {
+        // Directly added lines are stock too (no delivery to take a kind from).
+        conds.push(Prisma.sql`(delivery_kind = 'stock' OR delivery_kind = 'manual')`)
+      } else if (kind !== 'all') {
+        conds.push(Prisma.sql`delivery_kind = ${kind}`)
+      }
       const where =
         conds.length > 0 ? Prisma.sql`WHERE ${Prisma.join(conds, ' AND ')}` : Prisma.empty
       const rows = await prisma.$queryRaw<
@@ -302,7 +313,12 @@ export async function getInventoryPage(
     const like = q ? `%${q}%` : null
     const conds: InstanceType<typeof Prisma.Sql>[] = []
     if (passedOnly) conds.push(passedSourceSql(Prisma))
-    if (kind !== 'all') conds.push(Prisma.sql`delivery_kind = ${kind}`)
+    if (kind === 'stock') {
+      // Directly added lines are stock too (no delivery to take a kind from).
+      conds.push(Prisma.sql`(delivery_kind = 'stock' OR delivery_kind = 'manual')`)
+    } else if (kind !== 'all') {
+      conds.push(Prisma.sql`delivery_kind = ${kind}`)
+    }
     if (accountCode !== 'all') conds.push(Prisma.sql`account_code = ${accountCode}`)
     if (like) {
       conds.push(
@@ -445,6 +461,54 @@ async function requireUser() {
   return scope.userId ? ({ id: scope.userId } as { id: string }) : null
 }
 
+/**
+ * Allocate a unique random STK-xxxx-xxxx code for a directly-added stock line.
+ * Same format as delivery item codes; only the candidate is looked up so this
+ * stays fast as the ledger grows.
+ */
+async function allocateStockAccountCode(): Promise<string | null> {
+  try {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const candidate = randomAccountCode('stock')
+      const [inventoryTaken, deliveryTaken, itemTaken] = await Promise.all([
+        prisma.inventoryItem.findFirst({
+          where: { account_code: candidate },
+          select: { id: true },
+        }),
+        prisma.delivery.findFirst({
+          where: { account_code: candidate },
+          select: { id: true },
+        }),
+        prisma.deliveryItem.findFirst({
+          where: { item_code: candidate },
+          select: { id: true },
+        }),
+      ])
+      if (!inventoryTaken && !deliveryTaken && !itemTaken) return candidate
+    }
+    return null
+  } catch (e) {
+    console.error('[allocateStockAccountCode]', e)
+    return null
+  }
+}
+
+/** Preview the next system STK code for the Add stock form. */
+export async function generateStockAccountCode(): Promise<
+  { code: string } | { error: string }
+> {
+  try {
+    const { requirePersonnelScope } = await import('@/lib/personnel-scope')
+    await requirePersonnelScope()
+  } catch {
+    return { error: 'You must be signed in to add stocks.' }
+  }
+  const code = await allocateStockAccountCode()
+  return code
+    ? { code }
+    : { error: 'Could not generate an account code. Please try again.' }
+}
+
 /** Creates a new stock item or updates an existing one. */
 export async function saveInventoryItem(
   input: SaveItemInput
@@ -471,19 +535,23 @@ export async function saveInventoryItem(
     return { error: msg.startsWith('Forbidden') ? 'Forbidden: Personnel only.' : 'You must be signed in to manage stocks.' }
   }
 
-  // Strict mode: codes and units must come from Master Data.
-  // The account code drives the asset type — same as the delivery modal:
-  // picking a code snaps the stock's category to the catalog entry's type.
+  // Account codes are system-owned, exactly like deliveries: `STK-xxxx-xxxx`.
+  // A catalog code is still accepted for legacy edit callers; a valid stock
+  // code is kept as-is, and the server allocates a fresh one when missing.
   const codeRaw = input.account_code?.trim() || null
   let account_code: string | null = null
   let category: string | null = null
   if (codeRaw) {
-    const hit = await findCatalogEntry(codeRaw)
-    if (!hit) {
-      return { error: `Unknown account code "${codeRaw}" — ask your Super Admin to add it to Master Data.` }
+    if (isAccountCode('stock', codeRaw)) {
+      account_code = codeRaw.toUpperCase()
+    } else {
+      const hit = await findCatalogEntry(codeRaw)
+      if (!hit) {
+        return { error: `Unknown account code "${codeRaw}".` }
+      }
+      account_code = hit.code
+      category = hit.type
     }
-    account_code = hit.code
-    category = hit.type
   }
   const unitRaw = input.unit?.trim() || null
   let unit: string | null = null
@@ -546,11 +614,66 @@ export async function saveInventoryItem(
         select: { ...recordSelect },
       })
     } else {
-      // New items start without a threshold until Super Admin sets one.
-      record = await prisma.inventoryItem.create({
-        data: { ...data, reorder_threshold: null },
-        select: { ...recordSelect },
+      // System-owned code, exactly like a delivery item.
+      if (!account_code) {
+        account_code = await allocateStockAccountCode()
+        if (!account_code) {
+          return { error: 'Could not generate an account code. Please try again.' }
+        }
+      }
+      // Stock titles carry their type in Master Data; use it when the code was
+      // system-generated so the row keeps a category like a delivery would.
+      if (!category) {
+        const header = await prisma.stockType
+          .findFirst({
+            where: {
+              status: 'active',
+              deleted_at: null,
+              OR: [
+                { account_title: { equals: name, mode: 'insensitive' } },
+                { name: { equals: name, mode: 'insensitive' } },
+              ],
+            },
+            select: { asset_type: true },
+          })
+          .catch(() => null)
+        category = header?.asset_type?.trim() || null
+      }
+      data.account_code = account_code
+      data.category = category
+
+      // Direct add from the Stocks page. Inventory is an aggregated ledger
+      // keyed by (item_name, unit) — the same pair stocking uses — so a repeat
+      // title adds to the existing line instead of creating a duplicate.
+      const existing = await prisma.inventoryItem.findFirst({
+        where: {
+          item_name: { equals: name, mode: 'insensitive' },
+          unit,
+        },
+        select: { id: true, delivery_kind: true, account_code: true },
       })
+      if (existing) {
+        record = await prisma.inventoryItem.update({
+          where: { id: existing.id },
+          data: {
+            quantity: { increment: input.quantity },
+            ...(!existing.account_code ? { account_code } : {}),
+            ...(category ? { category } : {}),
+            ...(input.unit_cost != null ? { unit_cost: input.unit_cost } : {}),
+            ...(data.location ? { location: data.location } : {}),
+            // Keep a passed-inspection row's kind; only tag unattributed rows.
+            ...(existing.delivery_kind ? {} : { delivery_kind: 'manual' }),
+            updated_at: new Date(),
+          },
+          select: { ...recordSelect },
+        })
+      } else {
+        // New items start without a threshold until Super Admin sets one.
+        record = await prisma.inventoryItem.create({
+          data: { ...data, delivery_kind: 'manual', reorder_threshold: null },
+          select: { ...recordSelect },
+        })
+      }
     }
     await writeAuditLog({
       userId: user.id,
@@ -564,6 +687,13 @@ export async function saveInventoryItem(
       },
     })
     revalidatePath('/personnel/stocks')
+    revalidatePath('/super-admin/stocks')
+    try {
+      const { bustSuperAdminScopes } = await import('@/lib/personnel-cache')
+      await bustSuperAdminScopes(['inventory'])
+    } catch {
+      /* best-effort cache bust */
+    }
     return { success: true, record }
   } catch (e) {
     console.error('[saveInventoryItem]', e)

@@ -1,15 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import {
-  ClipboardCheck,
-  FileText,
-  Layers,
-  PackageSearch,
-  Plus,
-  RefreshCw,
-  Search,
-} from "lucide-react";
+import { PackageSearch, Plus, RefreshCw, Search } from "lucide-react";
 import {
   getCompletedRequestIssues,
   getPublicIssuesPage,
@@ -110,22 +102,6 @@ export default function SuperAdminIssuesPage() {
   );
   const completed = useMemo(() => completedData ?? [], [completedData]);
 
-  // Window stats — documents group the expanded lines back together.
-  const stats = useMemo(() => {
-    const docIds = new Set<string>();
-    let par = 0;
-    let ics = 0;
-    let units = 0;
-    for (const r of rows) {
-      docIds.add(r.issuance_id);
-      if (r.doc_type === "PAR") par += 1;
-      else if (r.doc_type === "ICS") ics += 1;
-      units += Number(r.quantity) || 0;
-    }
-    const employees = new Set(rows.map((r) => r.employee_name));
-    return { docs: docIds.size, par, ics, units, employees: employees.size };
-  }, [rows]);
-
   const filteredCompleted = useMemo(() => {
     const needle = completedQuery.trim().toLowerCase();
     if (!needle) return completed;
@@ -164,14 +140,7 @@ export default function SuperAdminIssuesPage() {
   return (
     <section className={styles.section}>
       <PageHeader
-        eyebrow="Accountability"
         title="Issues"
-        subtitle="Assets and stock issued to employees — each line is verifiable by its own QR record, with costs excluded."
-        meta={`${totalDocs.toLocaleString("en-PH")} issued document${
-          totalDocs === 1 ? "" : "s"
-        } · ${rows.length.toLocaleString("en-PH")} line${
-          rows.length === 1 ? "" : "s"
-        }`}
         actions={
           <div className={styles.actions}>
             <Button
@@ -200,49 +169,6 @@ export default function SuperAdminIssuesPage() {
           </div>
         }
       />
-
-      {/* Summary tiles */}
-      <div className={stockStyles.summary}>
-        <div className={stockStyles.summaryCard}>
-          <span className={stockStyles.summaryIcon}>
-            <FileText size={16} aria-hidden="true" />
-          </span>
-          <div className={stockStyles.summaryBody}>
-            <p className={stockStyles.summaryLabel}>Issued documents</p>
-            <p className={stockStyles.summaryValue}>{totalDocs}</p>
-            <p className={stockStyles.summaryMeta}>
-              PAR / ICS records with QR proof
-            </p>
-          </div>
-        </div>
-
-        <div className={stockStyles.summaryCard}>
-          <span className={stockStyles.summaryIcon}>
-            <Layers size={16} aria-hidden="true" />
-          </span>
-          <div className={stockStyles.summaryBody}>
-            <p className={stockStyles.summaryLabel}>Issued lines</p>
-            <p className={stockStyles.summaryValue}>{rows.length}</p>
-            <p className={stockStyles.summaryMeta}>
-              {stats.units} unit{stats.units === 1 ? "" : "s"} ·{" "}
-              {stats.employees} employee{stats.employees === 1 ? "" : "s"}
-            </p>
-          </div>
-        </div>
-
-        <div className={stockStyles.summaryCard}>
-          <span className={stockStyles.summaryIcon}>
-            <ClipboardCheck size={16} aria-hidden="true" />
-          </span>
-          <div className={stockStyles.summaryBody}>
-            <p className={stockStyles.summaryLabel}>Completed requests</p>
-            <p className={stockStyles.summaryValue}>{completed.length}</p>
-            <p className={stockStyles.summaryMeta}>
-              Transfers, assignments, repairs, replenishments
-            </p>
-          </div>
-        </div>
-      </div>
 
       {/* View tabs with live counts */}
       <div className={docs.tabsRow}>

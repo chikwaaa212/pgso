@@ -12,8 +12,8 @@ import {
   User,
 } from "lucide-react";
 import { getIssuance, getIssuances } from "../actions";
-import { ParReportSheet } from "../../documents/par-report";
-import { IcsReportSheet } from "../../documents/ics-report";
+import { IssuancePdfFrame } from "@/components/personnel/IssuancePdfFrame";
+import { issuanceDocLabel } from "@/lib/issuance-rules";
 import { IssuanceToolbar } from "./toolbar";
 import styles from "./report.module.css";
 
@@ -51,10 +51,7 @@ export default async function IssuanceReportPage({
   const issuance = await getIssuance(id);
   if (!issuance) notFound();
 
-  const isPar = issuance.doc_type === "PAR";
-  const docTitle = isPar
-    ? "Property Acknowledgement Receipt"
-    : "Inventory Custodian Slip";
+  const docTitle = issuanceDocLabel(issuance.doc_type);
 
   // Consolidated approvals keep every line in issuance_data.lines; single-line
   // documents fall back to the record columns.
@@ -84,7 +81,7 @@ export default async function IssuanceReportPage({
     .slice(0, 8);
 
   const facts: { key: string; value: string; muted?: boolean }[] = [
-    { key: "Document type", value: isPar ? "PAR" : "ICS" },
+    { key: "Document type", value: issuance.doc_type },
     { key: "Document no.", value: issuance.doc_no ?? "Signed scan" },
     { key: "Document date", value: fmt(issuance.doc_date) },
     { key: "Received by", value: issuance.employee_name },
@@ -103,9 +100,9 @@ export default async function IssuanceReportPage({
       <div className={styles.shell}>
         <header className={styles.header}>
           <div className={styles.headerMain}>
-            <Link href="/personnel/issuances" className={styles.back}>
+            <Link href="/personnel/documents" className={styles.back}>
               <ArrowLeft size={13} aria-hidden="true" />
-              All issuances
+              All documents
             </Link>
             <div className={styles.headline}>
               <span
@@ -156,7 +153,11 @@ export default async function IssuanceReportPage({
             </p>
             <p className={styles.tileValue}>{peso(totalValue)}</p>
             <p className={styles.tileMeta}>
-              {isPar ? "PAR threshold: over ₱50,000" : "ICS threshold: ₱50,000 and below"}
+              {issuance.doc_type === "PAR"
+                ? "PAR threshold: over ₱50,000"
+                : issuance.doc_type === "RIS"
+                  ? "Stock issuance — requisition and issue"
+                  : "ICS threshold: ₱50,000 and below"}
             </p>
           </div>
           <div className={styles.tile}>
@@ -186,11 +187,10 @@ export default async function IssuanceReportPage({
         <div className={styles.layout}>
           <div className={styles.docColumn}>
             <div className={styles.paper}>
-              {isPar ? (
-                <ParReportSheet issuance={issuance} />
-              ) : (
-                <IcsReportSheet issuance={issuance} />
-              )}
+              <IssuancePdfFrame
+                href={`/api/personnel/issuances/${issuance.id}/pdf`}
+                title={`${docTitle} ${issuance.doc_no ?? ""}`.trim()}
+              />
             </div>
           </div>
 

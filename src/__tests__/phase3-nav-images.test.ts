@@ -15,7 +15,7 @@ describe("nav prefetch map: first-page keys match their target pages", () => {
       "/super-admin/users",
       "/super-admin/deliveries",
       "/super-admin/requests",
-      "/employee/assets",
+      "/employee/assigned",
       "/employee/requests",
     ]) {
       assert.ok(map.includes(`'${href}'`), `${href} must have a prefetch entry`);
@@ -41,7 +41,7 @@ describe("nav prefetch map: first-page keys match their target pages", () => {
     assert.match(map, /getRequestsPage\(\{ page: 1, pageSize: 100 \}\)/);
   });
   it("employee entries mirror the snapshot compositions", () => {
-    assert.match(map, /getMyAssets\(\), getMyDocs\(\), getMyAssetRequests\(\)/);
+    assert.match(map, /getMyAssets\(\), getMyAssetRequests\(\)/);
     assert.match(map, /getMyRequests\(\), getMyRequestOptions\(\)/);
   });
   it("unknown hrefs prefetch nothing (safe spread everywhere)", () => {
@@ -83,8 +83,7 @@ describe("list + QR images: lazy, async decode, sized QRs", () => {
   const scans = [
     "../app/personnel/documents/par-report.tsx",
     "../app/personnel/documents/ics-report.tsx",
-    "../app/personnel/documents/iar-report.tsx",
-    "../app/personnel/inspections/components/iar-report-view.tsx",
+    "../app/personnel/inspections/components/iar-sheet.tsx",
   ];
   for (const f of [...qrOverlays, ...scans]) {
     it(`${f}: lazy + async decode`, () => {

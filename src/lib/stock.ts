@@ -44,6 +44,7 @@ export async function stockInspectionItems(
             select: {
               id: true,
               item_name: true,
+              item_code: true,
               unit: true,
               quantity: true,
               unit_cost: true,
@@ -93,6 +94,9 @@ export async function stockInspectionItems(
       const actual = receivedQty(item.id, item.quantity);
       const addable = Math.max(0, actual - item.stocked_qty);
       const watermark = Math.max(item.stocked_qty, actual);
+      // Each delivered line owns its AST/STK code; legacy lines fall back to
+      // the delivery-level code.
+      const itemAccountCode = item.item_code?.trim() || accountCode;
 
       const name = item.item_name.trim();
       if (name) {
@@ -119,8 +123,8 @@ export async function stockInspectionItems(
             added += addable;
           }
           // fill the delivery account code when the row has none yet
-          if (!existing.account_code && accountCode) {
-            patch.account_code = accountCode;
+          if (!existing.account_code && itemAccountCode) {
+            patch.account_code = itemAccountCode;
           }
           // fill the delivery kind (stocks/assets) when the row has none yet
           if (!existing.delivery_kind && deliveryKind) {
@@ -178,7 +182,7 @@ export async function stockInspectionItems(
               item_name: name,
               unit: item.unit,
               quantity: addable,
-              account_code: accountCode,
+              account_code: itemAccountCode,
               delivery_kind: deliveryKind,
               category: assetType,
               ...(accountTitle ? { custom_fields: { account_title: accountTitle } } : {}),

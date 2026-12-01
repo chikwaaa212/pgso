@@ -839,25 +839,23 @@ export default function SuperAdminMasterDataPage() {
         <Card className={panelClass(false)}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "1rem", flexWrap: "wrap" }}>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <h2 className={styles.panelTitle}>Stock headers</h2>
+              <h2 className={styles.panelTitle}>Stock titles</h2>
               <p className={styles.panelSub}>
-                Groups for consumable supplies, like office or cleaning materials.
+                Titles for consumable supplies, like office or cleaning materials.
               </p>
             </div>
             {stockTypes.length > 0 ? (
               <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center", flexShrink: 0 }}>
                 {stockTypes.length > 3 ? (
                   <AllRecordsDialog
-                    title="Stock headers"
-                    noun="stock headers"
-                    searchPlaceholder="Search stock headers"
+                    title="Stock titles"
+                    noun="stock titles"
+                    searchPlaceholder="Search stock titles"
                     records={stockTypes}
                     getKey={(s) => s.id}
                     matches={matchesStockHeader}
                     columns={[
-                      { header: "Code", render: (s) => s.account_code ?? "—" },
-                      { header: "Stock type", render: (s) => s.asset_type ?? "—" },
-                      { header: "Title", render: (s) => s.account_title ?? s.name },
+                      { header: "Title", render: (s) => s.name },
                       {
                         header: "Status",
                         render: (s) => (
@@ -889,7 +887,7 @@ export default function SuperAdminMasterDataPage() {
           </div>
           {stockTypes.length === 0 ? (
             <EmptyCard
-              message="No stock headers yet."
+              message="No stock titles yet."
               action={<AddStockTypeForm triggerClassName={styles.emptyCardButton} onAdd={addStockType} onRollback={rollbackStockType} />}
             />
           ) : (
@@ -897,7 +895,7 @@ export default function SuperAdminMasterDataPage() {
               <table className={styles.table}>
                 <thead>
                   <tr>
-                    <th>Code</th>
+                    <th>Title</th>
                     <th>Status</th>
                     <th>Action</th>
                   </tr>
@@ -905,7 +903,7 @@ export default function SuperAdminMasterDataPage() {
                 <tbody>
                   {recentStockTypes.map((s) => (
                     <tr key={s.id}>
-                      <td>{s.account_code ?? s.name}</td>
+                      <td>{s.name}</td>
                       <td>
                         <span className={styles.status} data-tone={s.status === "active" ? "ok" : "bad"}>
                           {label(s.status)}

@@ -278,16 +278,16 @@ export function AddStockTypeForm({ triggerClassName, onAdd, onRollback }: Optimi
     const form = event.currentTarget;
     const formData = new FormData(form);
     const text = (key: string) => String(formData.get(key) ?? "").trim();
-    const accountTitle = text("account_title");
+    const stockTitle = text("name");
     const tempId = optimisticId();
     onAdd?.({
       id: tempId,
-      name: accountTitle,
-      account_code: text("account_code") || null,
-      asset_type: text("asset_type") || null,
-      account_title: accountTitle || null,
-      account_name: text("account_name") || null,
-      description: text("description") || null,
+      name: stockTitle,
+      account_code: null,
+      asset_type: null,
+      account_title: stockTitle || null,
+      account_name: null,
+      description: null,
       status: "active",
       usage: 0,
       created_at: new Date().toISOString(),
@@ -302,7 +302,7 @@ export function AddStockTypeForm({ triggerClassName, onAdd, onRollback }: Optimi
       return;
     }
     onRollback?.(tempId);
-    toast.error("Couldn't add stock header", {
+    toast.error("Couldn't add stock title", {
       description: failureDescription(result.error),
       duration: 4000,
       closeButton: true,
@@ -316,43 +316,27 @@ export function AddStockTypeForm({ triggerClassName, onAdd, onRollback }: Optimi
         onClick={() => setOpen(true)}
         className={triggerClassName ?? dialogActionButton}
       >
-        Add stock header
+        Add stock title
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className={`bg-white sm:max-w-lg dark:bg-white ${pageStyles.interFont}`}>
           <DialogHeader>
-            <DialogTitle>Add stock header</DialogTitle>
+            <DialogTitle>Add stock title</DialogTitle>
             <DialogDescription>
-              Stock headers group consumable supplies, like office or cleaning
-              materials, under one account code.
+              Stock titles label consumable supplies, like office or cleaning
+              materials, when logging deliveries.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
             <div style={rowStyle}>
               <label style={{ fontSize: "0.75rem", fontWeight: 600 }}>
-                Account code *
-                <input name="account_code" required placeholder="e.g. 1-07-05-010" style={inputStyle} />
-              </label>
-              <label style={{ fontSize: "0.75rem", fontWeight: 600 }}>
-                Stock type *
-                <input name="asset_type" required placeholder="e.g. Office Supplies" style={inputStyle} />
-              </label>
-              <label style={{ fontSize: "0.75rem", fontWeight: 600 }}>
-                Account title *
-                <input name="account_title" required maxLength={120} placeholder="e.g. OFFICE SUPPLIES" style={inputStyle} />
-              </label>
-              <label style={{ fontSize: "0.75rem", fontWeight: 600 }}>
-                Account name
-                <input name="account_name" placeholder="e.g. OFFICE SUPPLY" style={inputStyle} />
-              </label>
-              <label style={{ fontSize: "0.75rem", fontWeight: 600 }}>
-                Description
-                <input name="description" placeholder="Optional note" style={inputStyle} />
+                Stock title *
+                <input name="name" required maxLength={120} placeholder="e.g. Office Supplies" style={inputStyle} />
               </label>
             </div>
             <DialogFooter>
               <button type="submit" className={dialogActionButton}>
-                Add stock header
+                Add stock title
               </button>
             </DialogFooter>
           </form>
@@ -389,7 +373,7 @@ export function StockTypeToggle({
           if (!active) return applyStatus();
           confirm(
             {
-              title: "Deactivate stock header?",
+              title: "Deactivate stock title?",
               description: `"${name}" will be hidden from deliveries and pick-lists. Deactivation is blocked while deliveries use it.`,
               confirmLabel: "Deactivate",
               danger: true,
@@ -1230,11 +1214,11 @@ export function DeletedRecordsDialog({
     },
     {
       key: "stock_type",
-      title: "Stock headers",
+      title: "Stock titles",
       rows: deleted.stockTypes.map((s) => ({
         id: s.id,
-        primary: s.account_code ?? s.name,
-        secondary: s.account_title ?? s.name,
+        primary: s.name,
+        secondary: s.description,
         deleted_at: s.deleted_at,
       })),
     },

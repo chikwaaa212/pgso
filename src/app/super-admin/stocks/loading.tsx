@@ -4,9 +4,8 @@ import actionStyles from "@/app/personnel/dashboard/page.module.css";
 
 /**
  * Super-admin inventory skeleton — mirrors SuperAdminInventoryPage 1:1
- * (header, four summary tiles, alert banner slot, toolbar, 6-col ledger
- * with the exact threshold inputs + Set buttons, pager) so content swaps
- * in without layout shift.
+ * (header, alert banner slot, toolbar, 6-col ledger with the exact threshold
+ * inputs + Set buttons, pager) so content swaps in without layout shift.
  */
 
 const HEADERS = [
@@ -38,22 +37,6 @@ function PillPulse({ className = "w-16" }: { className?: string }) {
   );
 }
 
-function TilePulse() {
-  return (
-    <div className={styles.summaryCard}>
-      <span
-        aria-hidden="true"
-        className="h-8 w-8 shrink-0 animate-pulse rounded-[4px] bg-navy-100"
-      />
-      <div className="flex min-w-0 flex-col gap-1.5">
-        <TextPulse className="h-3 w-20" />
-        <TextPulse className="h-5 w-12" />
-        <TextPulse className="h-3 w-28" />
-      </div>
-    </div>
-  );
-}
-
 export default function InventoryLoading() {
   return (
     <section
@@ -63,24 +46,10 @@ export default function InventoryLoading() {
     >
       <div>
         <h1 className={styles.title}>Stocks</h1>
-        <p className={styles.subtitle}>
-          <span
-            aria-hidden="true"
-            className="inline-block h-4 w-32 animate-pulse rounded bg-navy-100 align-middle"
-          />{" "}
-          stock lines · reorder thresholds are set by the Administrator
-        </p>
         <div className={styles.tabs} aria-hidden="true" style={{ marginTop: "0.75rem" }}>
           <span className={`${styles.tab} animate-pulse bg-navy-100`} />
           <span className={`${styles.tab} animate-pulse bg-navy-100`} />
         </div>
-      </div>
-
-      <div className={styles.summary} aria-hidden="true">
-        <TilePulse />
-        <TilePulse />
-        <TilePulse />
-        <TilePulse />
       </div>
 
       <div className={styles.banner} aria-hidden="true">

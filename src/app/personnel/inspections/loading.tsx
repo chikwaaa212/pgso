@@ -1,12 +1,11 @@
 import { Card } from "@/components/ui/card";
 import { PAGE_SIZE } from "@/lib/constants";
 import styles from "../dashboard/page.module.css";
-import air from "./air-section.module.css";
 
 /**
- * Inspections-specific skeleton — mirrors the Inspections tab 1:1
- * (header + section tabs, filter/search row, 6-col table with the same row
- * action buttons, pager) so content swaps in without layout shift.
+ * Inspections-specific skeleton — mirrors the Inspections page 1:1
+ * (header, filter/search row, 7-col table with the same row action buttons,
+ * pager) so content swaps in without layout shift.
  *
  * Static chrome renders as real text with real classes; only live values are
  * pulse placeholders sized to the real cells.
@@ -41,16 +40,6 @@ export default function InspectionsLoading() {
       {/* Header — same as the real page */}
       <div className={styles.headerRow}>
         <h1 className={styles.title}>Inspections</h1>
-        <div className={styles.actions} aria-hidden="true">
-          <div className={air.tabs} role="tablist" aria-label="Inspections sections">
-            <span className={air.tab} data-active="true">
-              Inspections
-            </span>
-            <span className={air.tab} data-active="false">
-              AIR / IAR
-            </span>
-          </div>
-        </div>
       </div>
 
       <Card className={styles.panel}>

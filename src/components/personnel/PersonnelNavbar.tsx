@@ -19,6 +19,7 @@ import {
 import { logout } from "@/app/(auth)/auth";
 import { broadcastLogout } from "@/components/ClientCacheManager";
 import { navPrefetchProps } from "@/lib/nav-prefetch";
+import { useUnreadDocuments } from "@/hooks/use-unread-documents";
 import { updateMyDepartment } from "@/app/personnel/department/actions";
 import { updateMyDisplayName } from "@/app/personnel/account/actions";
 import { SubmitButton } from "@/components/ui/submit-button";
@@ -202,11 +203,14 @@ export function PersonnelNavbar({
   const router = useRouter();
   const userMenuRef = useRef<HTMLDivElement>(null);
 
+  // Mobile sheet mirrors the desktop rail: unread Documents badge falls as
+  // receipts are opened.
+  const unreadDocuments = useUnreadDocuments(totalDocuments);
   const { dashboard, groups } = buildPersonnelNav({
     pendingInspections,
     pendingRequests,
     pendingRepairs,
-    totalDocuments,
+    totalDocuments: unreadDocuments,
   });
 
   const isActive = (href: string) =>

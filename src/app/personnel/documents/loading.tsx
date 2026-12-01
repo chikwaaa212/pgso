@@ -11,21 +11,12 @@ import docs from "./page.module.css";
  * table, pager) so content swaps in without layout shift.
  */
 
-const TABS = [
-  "Delivery",
-  "Inspection",
-  "Stocks",
-  "Assets",
-  "Repairs",
-  "IAR Reports",
-  "PAR",
-  "ICS",
-] as const;
+const TABS = ["IAR", "PAR", "ICS", "RIS"] as const;
 
 const SUMMARY = [
-  "Documents in library",
-  "Delivery documents",
-  "Unviewed receipts",
+  "Generated documents",
+  "IAR documents",
+  "Unviewed documents",
 ] as const;
 
 function TextPulse({ className }: { className: string }) {
@@ -49,13 +40,13 @@ export default function DocumentsLoading() {
         <div className={docs.headerText}>
           <span className={docs.eyebrow}>
             <FileStack size={13} aria-hidden="true" />
-            Document library
+            Generated documents
           </span>
           <h1 className={docs.title}>Documents</h1>
           <p className={docs.subtitle}>
-            Every receipt and report in one place. Pick a type below, then click
-            any row — or its <strong>Open</strong> button — to read or print the
-            document.
+            Every generated <strong>IAR</strong>, <strong>PAR</strong>,{" "}
+            <strong>ICS</strong>, and <strong>RIS</strong> document you created.
+            Pick a type below, then click any row to view or print it.
           </p>
         </div>
       </header>
@@ -66,9 +57,10 @@ export default function DocumentsLoading() {
           <Info size={15} aria-hidden="true" />
         </span>
         <p className={docs.tipText}>
-          <strong>New here?</strong> Documents are added automatically as work
-          happens — logging a delivery, passing an inspection, issuing an item,
-          or closing a repair. Nothing here needs to be uploaded by hand.
+          <strong>Generated automatically.</strong> IAR reports come from
+          inspected deliveries; PAR, ICS, and RIS come from issued items.
+          Nothing here needs to be uploaded by hand, and blank templates are not
+          listed.
         </p>
       </div>
 
@@ -96,9 +88,9 @@ export default function DocumentsLoading() {
       <div className={docs.tabsRow} aria-hidden="true">
         <div className={docs.tabs} role="tablist" aria-label="Document types">
           {TABS.map((t) => (
-            <span key={t} className={docs.tab} data-active={t === "Delivery"}>
+            <span key={t} className={docs.tab} data-active={t === "IAR"}>
               <span className={docs.tabLabel}>{t}</span>
-              <span className={docs.tabCount} data-active={t === "Delivery" ? "true" : undefined}>
+              <span className={docs.tabCount} data-active={t === "IAR" ? "true" : undefined}>
                 <span className="inline-block h-2.5 w-3 animate-pulse rounded bg-navy-100" />
               </span>
             </span>
@@ -123,8 +115,8 @@ export default function DocumentsLoading() {
           </div>
         </div>
 
-        {/* Table — exact columns for the delivery tab, 10 rows, real pager. */}
-        <DocumentsTableSkeleton tab="delivery" label="Loading documents" />
+        {/* Table — exact columns for the IAR tab, 10 rows, real pager. */}
+        <DocumentsTableSkeleton tab="iar" label="Loading documents" />
       </Card>
     </section>
   );

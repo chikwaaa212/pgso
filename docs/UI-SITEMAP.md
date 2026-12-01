@@ -280,7 +280,7 @@ flowchart LR
     DASH --> B2["My Assets card"]
     DASH --> B3["My Requests card"]
 
-    AST["/employee/assets"] --> A1["Assigned assets"]
+    AST["/employee/assigned"] --> A1["Assigned assets"]
     AST --> A2["Requested & transferred to me"]
     AST --> A3["My PAR / ICS documents"]
     A3 --> DOC(("PAR / ICS sheet"))
@@ -326,7 +326,7 @@ flowchart LR
     Q --> IAR
     IAR --> S["Stocks — stock quantities"]
     S --> ISS["PAR / ICS — issue to employee"]
-    ISS --> E["/employee/assets — PAR / ICS documents"]
+    ISS --> E["/employee/requests — documents"]
     IAR --> DOC["Documents — IAR tab"]
     ISS --> DOC2["Documents — PAR / ICS tabs"]
 ```
@@ -388,7 +388,7 @@ flowchart LR
 | Route | Screen | Key UI |
 | --- | --- | --- |
 | `/employee/dashboard` | Dashboard | Welcome banner, My Assets card, My Requests card |
-| `/employee/assets` | My Assets | Assigned assets, requested/transferred to me, PAR/ICS documents + sheet modal |
+| `/employee/assigned` | Assigned | Assigned items and transfers to me, as a tabbed data table |
 | `/employee/requests` | My Requests | File request form (transfer, new assignment, repair, stock replenishment), recipient picker, history table |
 | — | Profile overlay | Blocking modal on first login: prefix, names, suffix, employee no., department, position, office |
 

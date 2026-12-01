@@ -22,6 +22,8 @@ export interface PrescriptiveInventoryItem {
   reorderThreshold: number | null
   category: string | null
   accountCode: string | null
+  /** `stock` rows live on /stocks; `asset` lots live on /assets. */
+  deliveryKind?: string | null
 }
 
 export interface ReplenishmentAdvice {
@@ -108,17 +110,58 @@ export function buildReplenishmentRecommendations(
       }
     }
 
-    const label =
-      level === 'out'
-        ? `Out of stock — ${item.itemName}`
-        : level === 'critical'
-          ? `Critically low — ${item.itemName}`
-          : `Below threshold — ${item.itemName}`
     const unit = item.unit ?? 'unit'
+    const thresholdText =
+      item.reorderThreshold === null
+        ? 'no reorder threshold set'
+        : `${item.reorderThreshold.toLocaleString('en-PH')} ${unit} reorder point`
+    const reason =
+      level === 'out'
+        ? `Out of stock — 0 ${unit} on hand (${thresholdText}).`
+        : level === 'critical'
+          ? `Critically low — only ${item.quantity.toLocaleString('en-PH')} ${unit} on hand, under half the ${thresholdText}.`
+          : `Below reorder point — ${item.quantity.toLocaleString('en-PH')} ${unit} on hand against a ${thresholdText}.`
     const title =
       suggestedOrderQty !== null && suggestedOrderQty > 0
-        ? `Order about ${suggestedOrderQty.toLocaleString('en-PH')} ${unit} — ${item.itemName}`
+        ? `Order ${suggestedOrderQty.toLocaleString('en-PH')} ${unit} — ${item.itemName}`
         : `Restock — ${item.itemName}`
+    const evidence: Recommendation['evidence'] = [
+      { label: 'On hand', value: `${item.quantity.toLocaleString('en-PH')} ${unit}` },
+      {
+        label: 'Reorder threshold',
+        value:
+          item.reorderThreshold === null
+            ? 'not set'
+            : item.reorderThreshold.toLocaleString('en-PH'),
+      },
+      {
+        label: 'Suggested order',
+        value:
+          suggestedOrderQty === null
+            ? 'confirm manually'
+            : `${suggestedOrderQty.toLocaleString('en-PH')} ${unit}`,
+      },
+    ]
+    // Only show the issuance-history rows when there actually is history;
+    // otherwise the "no matching history" placeholder is just noise.
+    if (avgMonthlyUsage !== null) {
+      evidence.splice(2, 0, {
+        label: 'Avg. monthly issuance',
+        value: `${avgMonthlyUsage.toLocaleString('en-PH')} ${unit}`,
+      })
+      evidence.push({ label: 'Basis', value: basis })
+    }
+    evidence.push({ label: 'Account code', value: item.accountCode ?? 'not recorded' })
+
+    // The account code is the stock's human-facing id, so search by it (not
+    // the item name) to land on exactly this ledger row.
+    const locate = item.accountCode?.trim() || item.itemName
+    // Asset-kind lots are stocked into `inventory` but listed in the asset
+    // registry, not the stock ledger — link each row to the page that owns it.
+    const assetKind = (item.deliveryKind ?? '').trim().toLowerCase() === 'asset'
+    const href = assetKind
+      ? `${portalBase}/assets?${new URLSearchParams({ highlight: item.id })}`
+      : `${portalBase}/stocks?q=${encodeURIComponent(locate)}&highlight=${encodeURIComponent(item.id)}`
     rows.push({
       level,
       avgMonthlyUsage,
@@ -135,44 +178,16 @@ export function buildReplenishmentRecommendations(
               : 'REPLENISH_BELOW_THRESHOLD',
         title,
         subject: item.itemName,
+        identifier: item.accountCode ?? null,
+        kind: assetKind ? 'asset' : 'stock',
         priority: level === 'low' ? 'medium' : 'high',
-        reason: `${label}. On hand: ${item.quantity.toLocaleString('en-PH')} ${unit}; reorder threshold: ${
-          item.reorderThreshold === null
-            ? 'not set'
-            : item.reorderThreshold.toLocaleString('en-PH')
-        }.`,
+        reason,
         action:
           suggestedOrderQty !== null && suggestedOrderQty > 0
-            ? `Review a stock-replenishment request for about ${suggestedOrderQty.toLocaleString('en-PH')} ${unit}. Confirm with the end-user before submitting.`
-            : 'Review a stock-replenishment request and confirm the quantity with the end-user.',
-        // Stock lives on /stocks (the ledger); highlight the exact SKU there.
-        href: `${portalBase}/stocks?q=${encodeURIComponent(item.itemName)}&highlight=${encodeURIComponent(item.id)}`,
-        evidence: [
-          { label: 'On hand', value: `${item.quantity.toLocaleString('en-PH')} ${unit}` },
-          {
-            label: 'Reorder threshold',
-            value:
-              item.reorderThreshold === null
-                ? 'not set'
-                : item.reorderThreshold.toLocaleString('en-PH'),
-          },
-          {
-            label: 'Avg. monthly issuance',
-            value:
-              avgMonthlyUsage === null
-                ? 'no matching history'
-                : `${avgMonthlyUsage.toLocaleString('en-PH')} ${unit}`,
-          },
-          {
-            label: 'Suggested order',
-            value:
-              suggestedOrderQty === null
-                ? 'confirm manually'
-                : `${suggestedOrderQty.toLocaleString('en-PH')} ${unit}`,
-          },
-          { label: 'Basis', value: basis },
-          { label: 'Account code', value: item.accountCode ?? 'not recorded' },
-        ],
+            ? `Order ${suggestedOrderQty.toLocaleString('en-PH')} ${unit} — confirm with the end-user.`
+            : 'Create a replenishment request and set the quantity manually.',
+        href,
+        evidence,
       },
     })
   }

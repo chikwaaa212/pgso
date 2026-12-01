@@ -3,9 +3,11 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
-  FileText,
+  Eye,
   PackageSearch,
   Printer,
   QrCode,
@@ -25,21 +27,60 @@ import {
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Pagination } from "@/components/ui/pagination";
 import { EmptySearchState } from "@/components/personnel/EmptySearchState";
-import { ReceiptLoading } from "@/components/personnel/ReceiptLoading";
+import { IssuanceOverlay } from "@/components/personnel/IssuanceOverlay";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
-import { useReceipt } from "@/hooks/use-receipt";
 import { PAGE_SIZE } from "@/lib/constants";
+import { issuanceDocLabel } from "@/lib/issuance-rules";
 import { cn } from "@/lib/utils";
-import { getIssuance, type IssuanceDetail } from "../issuances/actions";
-import { IcsReportSheet } from "../documents/ics-report";
-import { ParReportSheet } from "../documents/par-report";
-import { ReceiptOverlay } from "../documents/receipt-overlay";
 import type { PublicIssueLine } from "./actions";
 import styles from "../dashboard/page.module.css";
 import stockStyles from "../stocks/page.module.css";
 import assetStyles from "../assets/page.module.css";
 import docs from "./page.module.css";
 import qr from "./qr-record.module.css";
+
+/**
+ * Start rendering the PDF as soon as the operator shows intent (hover or
+ * keyboard focus), so the overlay usually opens with the document ready
+ * instead of a blank frame.
+ */
+const warmedPdfs = new Set<string>();
+
+function warmIssuancePdf(issuanceId: string) {
+  const url = `/api/personnel/issuances/${issuanceId}/pdf`;
+  if (warmedPdfs.has(url)) return;
+  warmedPdfs.add(url);
+  void fetch(url)
+    .then((res) => {
+      if (!res.ok) throw new Error("warm failed");
+      return res.arrayBuffer();
+    })
+    .catch(() => {
+      warmedPdfs.delete(url);
+    });
+}
+
+/** Wait for the pointer to settle on a row before spending a conversion. */
+const warmTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function scheduleWarm(issuanceId: string) {
+  if (warmTimers.has(issuanceId)) return;
+  warmTimers.set(
+    issuanceId,
+    setTimeout(() => {
+      warmTimers.delete(issuanceId);
+      warmIssuancePdf(issuanceId);
+    }, 350)
+  );
+}
+
+function cancelWarm(issuanceId: string) {
+  const timer = warmTimers.get(issuanceId);
+  if (timer) {
+    clearTimeout(timer);
+    warmTimers.delete(issuanceId);
+  }
+}
 
 function fmtDate(value: string | null | undefined) {
   if (!value) return "—";
@@ -60,6 +101,129 @@ function label(value: string | null) {
 
 function text(v: string | null) {
   return v?.trim() ? v.trim() : "—";
+}
+
+/** One issuance document, with every line it was issued with. */
+interface IssueGroup {
+  issuance_id: string;
+  doc_type: string;
+  doc_no: string | null;
+  doc_date: string | null;
+  employee_name: string;
+  logged_by: string | null;
+  lines: PublicIssueLine[];
+  quantity: number;
+  account_codes: string[];
+  articles: string[];
+  account_titles: string[];
+  asset_types: string[];
+}
+
+function distinct(values: (string | null | undefined)[]): string[] {
+  const set = new Set<string>();
+  for (const value of values) {
+    const v = value?.trim();
+    if (v) set.add(v);
+  }
+  return [...set];
+}
+
+/** "Paper +2 more" — keeps a grouped row inside its column. */
+function summarize(values: string[]): string {
+  if (values.length === 0) return "—";
+  if (values.length === 1) return values[0];
+  return `${values[0]} +${values.length - 1} more`;
+}
+
+function groupIssues(rows: PublicIssueLine[]): IssueGroup[] {
+  const map = new Map<string, IssueGroup>();
+  for (const r of rows) {
+    let group = map.get(r.issuance_id);
+    if (!group) {
+      group = {
+        issuance_id: r.issuance_id,
+        doc_type: r.doc_type,
+        doc_no: r.doc_no,
+        doc_date: r.doc_date,
+        employee_name: r.employee_name,
+        logged_by: r.logged_by,
+        lines: [],
+        quantity: 0,
+        account_codes: [],
+        articles: [],
+        account_titles: [],
+        asset_types: [],
+      };
+      map.set(r.issuance_id, group);
+    }
+    group.lines.push(r);
+    group.quantity += Number(r.quantity) || 0;
+  }
+  for (const group of map.values()) {
+    group.account_codes = distinct(group.lines.map((l) => l.account_code));
+    group.articles = distinct(group.lines.map((l) => l.article));
+    group.account_titles = distinct(group.lines.map((l) => l.account_title));
+    group.asset_types = distinct(group.lines.map((l) => l.asset_type));
+  }
+  // Newest-first row order: the first line of each document sets group order.
+  return [...map.values()];
+}
+
+/** QR + facts for one issued line — shared by single and multi-item records. */
+function IssueLineBody({ line }: { line: PublicIssueLine }) {
+  return (
+    <div className={qr.body}>
+      <div className={qr.qrPanel}>
+        <div className={qr.qrFrame}>
+          {line.qr_data_url ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={line.qr_data_url}
+              alt={`QR record for ${line.article ?? "issued item"} received by ${line.employee_name}`}
+              width={120}
+              height={120}
+              loading="lazy"
+              decoding="async"
+            />
+          ) : (
+            <span className={styles.panelSub}>No QR</span>
+          )}
+        </div>
+        <p className={qr.scanHint}>
+          <ScanLine size={14} aria-hidden="true" /> Scan to verify
+        </p>
+        <p className={qr.refCode} title={line.qr_payload}>
+          Ref {line.issuance_id.slice(0, 8).toUpperCase()} · line{" "}
+          {line.line_index + 1}
+        </p>
+      </div>
+
+      <dl className={qr.details}>
+        {(
+          [
+            { key: "Quantity", value: String(line.quantity) },
+            { key: "Account code", value: text(line.account_code) },
+            { key: "Article", value: text(line.article) },
+            { key: "Account title", value: label(line.account_title) },
+            { key: "Asset type", value: label(line.asset_type) },
+            { key: "Issue date", value: fmtDate(line.doc_date) },
+          ] as const
+        ).map(({ key, value }) => (
+          <div key={key} className={qr.detailRow}>
+            <dt className={qr.detailKey}>{key}</dt>
+            <dd
+              className={cn(
+                qr.detailValue,
+                value === "—" && qr.detailValueMuted
+              )}
+            >
+              {value}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
 }
 
 export function IssuesTable({
@@ -88,7 +252,9 @@ export function IssuesTable({
   const [query, setQuery] = useState("");
   const [docFilter, setDocFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState("all");
-  const [active, setActive] = useState<PublicIssueLine | null>(null);
+  const [activeGroup, setActiveGroup] = useState<IssueGroup | null>(null);
+  const [lineIndex, setLineIndex] = useState(0);
+  const [docPreview, setDocPreview] = useState<PublicIssueLine | null>(null);
   const [copied, setCopied] = useState(false);
   const [page, setPage] = useState(1);
   // Debounced search — only reported upstream for server-driven windows.
@@ -98,14 +264,12 @@ export function IssuesTable({
     if (serverDriven) onFiltersChange({ q: debouncedQuery, docType: docFilter, assetType: typeFilter });
   }, [debouncedQuery, docFilter, typeFilter, serverDriven, onFiltersChange]);
 
-  // Full PAR / ICS form in its own overlay, opened from the QR record footer.
-  // Shares the receipt cache with the Issuances and Documents screens, so a
-  // document opened there paints instantly here.
-  const viewer = useReceipt<IssuanceDetail | null>();
-  const openDocument = (row: PublicIssueLine) =>
-    viewer.open(row.issuance_id, `issuance:${row.issuance_id}`, () =>
-      getIssuance(row.issuance_id)
-    );
+  // The official PAR/ICS form is rendered from the client's workbook template
+  // to PDF, so the preview below is the real document design — not a
+  // re-created HTML sheet.
+  const openDocument = (row: PublicIssueLine) => {
+    setDocPreview(row);
+  };
 
   const typeOptions = useMemo(() => {
     if (serverTypeOptions) {
@@ -122,26 +286,33 @@ export function IssuesTable({
   }, [rows, serverTypeOptions]);
 
   const filtered = useMemo(() => {
+    const groups = groupIssues(rows);
     // Server-driven: the DB already applied q/doc/type — render the window.
-    if (serverDriven) return rows;
+    if (serverDriven) return groups;
     // Local window: filter on the live query so results never lag a keystroke.
     const q = query.trim().toLowerCase();
-    return rows.filter((r) => {
-      if (docFilter !== "all" && r.doc_type !== docFilter) return false;
-      if (typeFilter !== "all" && (r.asset_type ?? "").trim().toLowerCase() !== typeFilter)
+    return groups.filter((g) => {
+      if (docFilter !== "all" && g.doc_type !== docFilter) return false;
+      if (
+        typeFilter !== "all" &&
+        !g.lines.some(
+          (l) => (l.asset_type ?? "").trim().toLowerCase() === typeFilter
+        )
+      ) {
         return false;
+      }
       if (q) {
         const hay = [
-          r.doc_no,
-          r.doc_type,
-          r.employee_name,
-          r.logged_by,
-          r.account_code,
-          r.article,
-          r.account_title,
-          r.asset_type,
-          r.quantity,
-          fmtDate(r.doc_date),
+          g.doc_no,
+          g.doc_type,
+          g.employee_name,
+          g.logged_by,
+          fmtDate(g.doc_date),
+          ...g.account_codes,
+          ...g.articles,
+          ...g.account_titles,
+          ...g.asset_types,
+          ...g.lines.map((l) => l.quantity),
         ]
           .filter(Boolean)
           .join(" ")
@@ -156,18 +327,20 @@ export function IssuesTable({
   // and the rendered page is clamped so a shrinking list can never go blank.
   const hasFilters = query.trim() !== "" || docFilter !== "all" || typeFilter !== "all";
 
-  const openRecord = (r: PublicIssueLine) => {
+  const openRecord = (group: IssueGroup) => {
     setCopied(false);
-    setActive(r);
+    setLineIndex(0);
+    setActiveGroup(group);
   };
 
   const copyPayload = async () => {
-    if (!active) return;
+    if (!activeGroup) return;
+    const payload = activeGroup.lines.map((l) => l.qr_payload).join("\n\n");
     try {
-      await navigator.clipboard.writeText(active.qr_payload);
+      await navigator.clipboard.writeText(payload);
     } catch {
       const ta = document.createElement("textarea");
-      ta.value = active.qr_payload;
+      ta.value = payload;
       ta.style.position = "fixed";
       ta.style.opacity = "0";
       document.body.appendChild(ta);
@@ -186,15 +359,17 @@ export function IssuesTable({
   };
 
   const stats = useMemo(() => {
-    const documents = new Set<string>();
     let par = 0;
     let ics = 0;
-    for (const r of filtered) {
-      documents.add(r.issuance_id);
-      if (r.doc_type === "PAR") par += 1;
-      else if (r.doc_type === "ICS") ics += 1;
+    let ris = 0;
+    let lines = 0;
+    for (const g of filtered) {
+      if (g.doc_type === "PAR") par += 1;
+      else if (g.doc_type === "ICS") ics += 1;
+      else if (g.doc_type === "RIS") ris += 1;
+      lines += g.lines.length;
     }
-    return { documents: documents.size, par, ics };
+    return { documents: filtered.length, lines, par, ics, ris };
   }, [filtered]);
 
   const clearFilters = () => {
@@ -213,16 +388,26 @@ export function IssuesTable({
     ? filtered.slice((safePage - 1) * localPageSize, safePage * localPageSize)
     : filtered;
 
+  // Multi-item issuances page one QR record at a time: the wide list of stacked
+  // cards clipped its content and made individual QRs hard to scan/read.
+  const activeLines = activeGroup?.lines ?? [];
+  const activeCount = activeLines.length;
+  const safeLineIndex = Math.min(Math.max(0, lineIndex), Math.max(0, activeCount - 1));
+  const activeLine = activeLines[safeLineIndex] ?? null;
+  const hasLinePager = activeCount > 1;
+  const goToLine = (next: number) =>
+    setLineIndex(Math.min(Math.max(0, next), Math.max(0, activeCount - 1)));
+
   return (
     <div>
       <div className={stockStyles.toolbar}>
         <div className={docs.chips} aria-live="polite">
           <span className={docs.chip}>
-            <strong>{filtered.length}</strong> line{filtered.length === 1 ? "" : "s"}
+            <strong>{stats.documents}</strong> issuance
+            {stats.documents === 1 ? "" : "s"}
           </span>
           <span className={docs.chip}>
-            <strong>{stats.documents}</strong> document
-            {stats.documents === 1 ? "" : "s"}
+            <strong>{stats.lines}</strong> line{stats.lines === 1 ? "" : "s"}
           </span>
           {stats.par > 0 ? (
             <span className={docs.chip} data-tone="ok">
@@ -232,6 +417,11 @@ export function IssuesTable({
           {stats.ics > 0 ? (
             <span className={docs.chip} data-tone="info">
               ICS <strong>{stats.ics}</strong>
+            </span>
+          ) : null}
+          {stats.ris > 0 ? (
+            <span className={docs.chip} data-tone="info">
+              RIS <strong>{stats.ris}</strong>
             </span>
           ) : null}
         </div>
@@ -269,6 +459,7 @@ export function IssuesTable({
               <SelectItem value="all">All docs</SelectItem>
               <SelectItem value="PAR">PAR</SelectItem>
               <SelectItem value="ICS">ICS</SelectItem>
+              <SelectItem value="RIS">RIS</SelectItem>
             </SelectContent>
           </Select>
           <Select
@@ -314,7 +505,7 @@ export function IssuesTable({
           <p className={stockStyles.emptyTitle}>No issued items yet</p>
           <p className={stockStyles.emptyText}>
             Issue an item from Assets or approve a new-assignment request — each
-            issued line appears here with its own QR record.
+            issuance appears here with a QR record for every line.
           </p>
         </div>
       ) : filtered.length === 0 ? (
@@ -328,50 +519,63 @@ export function IssuesTable({
           <table className={styles.table}>
             <thead>
               <tr>
-                <th>Doc</th>
                 <th>No.</th>
                 <th>Employee (received by)</th>
                 {showLoggedBy ? <th>Logged By</th> : null}
                 <th>Account Code</th>
-                <th>Article</th>
-                <th>Account Title</th>
-                <th>Asset Type</th>
                 <th className={docs.num}>Qty</th>
                 <th>Date</th>
                 <th style={{ textAlign: "right" }}>QR record</th>
+                <th style={{ textAlign: "right" }}>Document</th>
               </tr>
             </thead>
             <tbody>
-              {visible.map((r) => {
-                const key = `${r.issuance_id}:${r.line_index}`;
+              {visible.map((g) => {
+                const key = g.issuance_id;
+                const isMulti = g.lines.length > 1;
+                const accountCodes = summarize(g.account_codes);
                 return (
-                  <tr key={key} className={docs.bodyRow}>
-                    <td>
-                      <span
-                        className={stockStyles.badge}
-                        data-tone={r.doc_type === "PAR" ? "ok" : "info"}
-                      >
-                        {r.doc_type}
-                      </span>
-                    </td>
-                    <td>{r.doc_no ?? "—"}</td>
-                    <td>{r.employee_name}</td>
-                    {showLoggedBy ? <td>{r.logged_by ?? "—"}</td> : null}
-                    <td>{text(r.account_code)}</td>
-                    <td>{text(r.article)}</td>
-                    <td>{label(r.account_title)}</td>
-                    <td>{label(r.asset_type)}</td>
-                    <td className={docs.num}>{r.quantity}</td>
-                    <td>{fmtDate(r.doc_date)}</td>
+                  <tr
+                    key={key}
+                    className={docs.bodyRow}
+                    onPointerEnter={() => scheduleWarm(g.issuance_id)}
+                    onPointerLeave={() => cancelWarm(g.issuance_id)}
+                  >
+                    <td>{g.doc_no ?? "—"}</td>
+                    <td>{g.employee_name}</td>
+                    {showLoggedBy ? <td>{g.logged_by ?? "—"}</td> : null}
+                    <td title={g.account_codes.join(", ")}>{accountCodes}</td>
+                    <td className={docs.num}>{g.quantity}</td>
+                    <td>{fmtDate(g.doc_date)}</td>
                     <td className={docs.actionCell}>
                       <button
                         type="button"
-                        onClick={() => openRecord(r)}
+                        onClick={() => openRecord(g)}
                         className={assetStyles.rowAction}
-                        title={`View the QR record for ${r.article ?? "this issued line"}`}
+                        title={
+                          isMulti
+                            ? `View the ${g.lines.length} QR records for this issuance`
+                            : `View the QR record for ${g.lines[0]?.article ?? "this issued line"}`
+                        }
                       >
                         <QrCode size={14} aria-hidden="true" />
                         View QR
+                      </button>
+                    </td>
+                    <td className={docs.actionCell}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const first = g.lines[0];
+                          if (first) openDocument(first);
+                        }}
+                        onPointerEnter={() => warmIssuancePdf(g.issuance_id)}
+                        onFocus={() => warmIssuancePdf(g.issuance_id)}
+                        className={assetStyles.rowActionMuted}
+                        title={`Preview the official ${g.doc_type} form`}
+                      >
+                        <Eye size={14} aria-hidden="true" />
+                        See {g.doc_type}
                       </button>
                     </td>
                   </tr>
@@ -393,7 +597,7 @@ export function IssuesTable({
             />
           ) : (
             <span className={stockStyles.footerInfo}>
-              Showing all {filtered.length} line{filtered.length === 1 ? "" : "s"}
+              Showing all {filtered.length} issuance{filtered.length === 1 ? "" : "s"}
             </span>
           )}
           {paginate && totalDocuments !== undefined && totalDocuments > stats.documents ? (
@@ -404,31 +608,46 @@ export function IssuesTable({
         </div>
       ) : null}
 
-      <Dialog open={active !== null} onOpenChange={(v) => !v && setActive(null)}>
+      <Dialog open={activeGroup !== null} onOpenChange={(v) => !v && setActiveGroup(null)}>
         <DialogContent className={`${qr.dialogWide} sm:max-w-2xl`} showCloseButton={false}>
           {/* Accessible name — the visual header below carries the design. */}
           <DialogTitle className="sr-only">
-            {active
-              ? `${active.doc_type === "ICS" ? "Inventory Custodian Slip" : "Property Acknowledgement Receipt"} — ${
-                  active.doc_no ?? "no document number"
-                } issued to ${active.employee_name}`
+            {activeGroup
+              ? `${issuanceDocLabel(activeGroup.doc_type)} — ${
+                  activeGroup.doc_no ?? "no document number"
+                } issued to ${activeGroup.employee_name}`
               : "Issue QR record"}
           </DialogTitle>
-          {active ? (
-            <article className={`${qr.record} ${qr.printArea}`} aria-label="Issue QR record">
+          {activeGroup ? (
+            <article
+              className={`${qr.record} ${qr.printArea}`}
+              aria-label="Issue QR record"
+              onKeyDown={(e) => {
+                if (!hasLinePager) return;
+                if (e.key === "ArrowRight") {
+                  e.preventDefault();
+                  goToLine(safeLineIndex + 1);
+                } else if (e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  goToLine(safeLineIndex - 1);
+                }
+              }}
+            >
               {/* ── Header ───────────────────────────────────────────── */}
               <header className={qr.header}>
                 <div className={qr.headerBar}>
-                  <span className={qr.docTag} data-kind={active.doc_type}>
-                    {active.doc_type}
+                  <span className={qr.docTag} data-kind={activeGroup.doc_type}>
+                    {activeGroup.doc_type}
                   </span>
                   <span className={qr.docNo}>
-                    {active.doc_no ? `No. ${active.doc_no}` : "No document number"}
+                    {activeGroup.doc_no
+                      ? `No. ${activeGroup.doc_no}`
+                      : "No document number"}
                   </span>
                   <button
                     type="button"
                     className={qr.closeBtn}
-                    onClick={() => setActive(null)}
+                    onClick={() => setActiveGroup(null)}
                     aria-label="Close"
                     title="Close"
                   >
@@ -436,90 +655,92 @@ export function IssuesTable({
                   </button>
                 </div>
                 <h2 className={qr.headerTitle}>
-                  {active.doc_type === "ICS"
-                    ? "Inventory Custodian Slip"
-                    : "Property Acknowledgement Receipt"}
+                  {issuanceDocLabel(activeGroup.doc_type)}
                 </h2>
                 <p className={qr.headerSub}>
-                  Issued to <strong>{active.employee_name}</strong> on{" "}
-                  {fmtDate(active.doc_date)}
-                  {active.line_count > 1
-                    ? ` · line ${active.line_index + 1} of ${active.line_count}`
-                    : ""}
+                  Issued to <strong>{activeGroup.employee_name}</strong> on{" "}
+                  {fmtDate(activeGroup.doc_date)}
+                  {hasLinePager
+                    ? ` · item ${safeLineIndex + 1} of ${activeCount}`
+                    : activeLine
+                      ? ` · line ${activeLine.line_index + 1} of ${activeLine.line_count}`
+                      : ""}
                 </p>
               </header>
 
-              {/* ── Body: QR + facts ─────────────────────────────────── */}
-              <div className={qr.body}>
-                <div className={qr.qrPanel}>
-                  <div className={qr.qrFrame}>
-                    {active.qr_data_url ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={active.qr_data_url}
-                        alt={`QR record for ${active.article ?? "issued item"} received by ${active.employee_name}`}
-                        width={120}
-                        height={120}
-                        loading="lazy"
-                        decoding="async"
-                      />
-                    ) : (
-                      <span className={styles.panelSub}>No QR</span>
-                    )}
-                  </div>
-                  <p className={qr.scanHint}>
-                    <ScanLine size={14} aria-hidden="true" /> Scan to verify
-                  </p>
-                  <p className={qr.refCode} title={active.qr_payload}>
-                    Ref {active.issuance_id.slice(0, 8).toUpperCase()} · line{" "}
-                    {active.line_index + 1}
-                  </p>
-                </div>
-
-                <dl className={qr.details}>
-                  {(
-                    [
-                      { key: "Quantity", value: String(active.quantity) },
-                      { key: "Account code", value: text(active.account_code) },
-                      { key: "Article", value: text(active.article) },
-                      { key: "Account title", value: label(active.account_title) },
-                      { key: "Asset type", value: label(active.asset_type) },
-                      { key: "Issue date", value: fmtDate(active.doc_date) },
-                    ] as const
-                  ).map(({ key, value }) => (
-                    <div key={key} className={qr.detailRow}>
-                      <dt className={qr.detailKey}>{key}</dt>
-                      <dd
-                        className={cn(
-                          qr.detailValue,
-                          value === "—" && qr.detailValueMuted
-                        )}
+              {/* ── Body: one QR per issued line, paged ──────────────── */}
+              {activeLine ? (
+                hasLinePager ? (
+                  <div className={qr.lineStage}>
+                    <div className={`${qr.lineNav} ${qr.noPrint}`}>
+                      <button
+                        type="button"
+                        className={qr.lineNavBtn}
+                        onClick={() => goToLine(safeLineIndex - 1)}
+                        disabled={safeLineIndex === 0}
+                        aria-label="Previous item"
+                        title="Previous item"
                       >
-                        {value}
-                      </dd>
+                        <ChevronLeft size={14} aria-hidden="true" />
+                        Prev
+                      </button>
+                      <span className={qr.lineNavCount} aria-live="polite">
+                        Item <strong>{safeLineIndex + 1}</strong> of {activeCount}
+                      </span>
+                      <button
+                        type="button"
+                        className={qr.lineNavBtn}
+                        onClick={() => goToLine(safeLineIndex + 1)}
+                        disabled={safeLineIndex >= activeCount - 1}
+                        aria-label="Next item"
+                        title="Next item"
+                      >
+                        Next
+                        <ChevronRight size={14} aria-hidden="true" />
+                      </button>
+                      {activeLine.qr_data_url ? (
+                        <a
+                          href={activeLine.qr_data_url}
+                          download={`issue-${activeLine.doc_type}-${activeLine.doc_no ?? activeLine.issuance_id.slice(0, 8)}-line${activeLine.line_index + 1}.svg`}
+                          className={qr.lineCardDownload}
+                        >
+                          <Download size={13} aria-hidden="true" /> Download QR
+                        </a>
+                      ) : null}
                     </div>
-                  ))}
-                </dl>
-              </div>
+                    <IssueLineBody line={activeLine} />
+                  </div>
+                ) : (
+                  <IssueLineBody line={activeLine} />
+                )
+              ) : null}
 
               {/* ── Footer ───────────────────────────────────────────── */}
               <footer className={qr.footer}>
                 <p className={qr.note}>
                   <ShieldCheck size={15} aria-hidden="true" />
                   <span>
-                    <strong>Verified record.</strong> The QR contains the
-                    employee, item, and quantity only — no cost or supplier data.
+                    <strong>Verified record.</strong>{" "}
+                    {activeGroup.lines.length > 1
+                      ? "Each item has its own QR record. They contain the employee, item, and quantity only — no cost or supplier data."
+                      : "The QR contains the employee, item, and quantity only — no cost or supplier data."}
                   </span>
                 </p>
                 <div className={`${qr.actions} ${qr.noPrint}`}>
                   <button
                     type="button"
-                    onClick={() => active && openDocument(active)}
+                    onClick={() => {
+                      const first = activeGroup.lines[0];
+                      if (!first) return;
+                      setDocPreview(first);
+                      setActiveGroup(null);
+                    }}
+                    onPointerEnter={() => warmIssuancePdf(activeGroup.issuance_id)}
+                    onFocus={() => warmIssuancePdf(activeGroup.issuance_id)}
                     className={qr.btnPrimary}
-                    title={`Open the full ${active.doc_type} form`}
+                    title={`Preview the official ${activeGroup.doc_type} form`}
                   >
-                    <FileText size={14} aria-hidden="true" /> See{" "}
-                    {active.doc_type} record
+                    <Eye size={14} aria-hidden="true" /> See {activeGroup.doc_type}
                   </button>
                   <button
                     type="button"
@@ -536,10 +757,10 @@ export function IssuesTable({
                     )}
                     {copied ? "Copied" : "Copy data"}
                   </button>
-                  {active.qr_data_url ? (
+                  {activeGroup.lines.length === 1 && activeGroup.lines[0]?.qr_data_url ? (
                     <a
-                      href={active.qr_data_url}
-                      download={`issue-${active.doc_type}-${active.doc_no ?? active.issuance_id.slice(0, 8)}-line${active.line_index + 1}.svg`}
+                      href={activeGroup.lines[0].qr_data_url}
+                      download={`issue-${activeGroup.doc_type}-${activeGroup.doc_no ?? activeGroup.issuance_id.slice(0, 8)}-line${activeGroup.lines[0].line_index + 1}.svg`}
                       className={qr.btnOutline}
                     >
                       <Download size={14} aria-hidden="true" /> Download QR
@@ -552,36 +773,22 @@ export function IssuesTable({
         </DialogContent>
       </Dialog>
 
-      {/* Full document form — opens over the QR record so the summary stays
-          visible behind it. Printable as the official PAR/ICS page. */}
-      <ReceiptOverlay
-        open={viewer.selectedId !== null}
-        title={
-          viewer.doc?.doc_type === "PAR"
-            ? "Property Acknowledgement Receipt"
-            : "Inventory Custodian Slip"
+      {/* Official PAR/ICS preview — the real workbook template rendered to PDF. */}
+      <IssuanceOverlay
+        open={docPreview !== null}
+        doc={
+          docPreview
+            ? {
+                id: docPreview.issuance_id,
+                doc_type: docPreview.doc_type,
+                doc_no: docPreview.doc_no,
+                doc_date: docPreview.doc_date,
+                employee_name: docPreview.employee_name,
+              }
+            : null
         }
-        onClose={viewer.close}
-        printable={!viewer.docLoading && !!viewer.doc}
-      >
-        {viewer.docLoading ? (
-          <ReceiptLoading label="Loading record..." />
-        ) : !viewer.doc ? (
-          <div className={stockStyles.empty}>
-            <p className={stockStyles.emptyText}>
-              This record is no longer available.
-            </p>
-          </div>
-        ) : (
-          <div className={qr.receiptStack}>
-            {viewer.doc.doc_type === "PAR" ? (
-              <ParReportSheet issuance={viewer.doc} />
-            ) : (
-              <IcsReportSheet issuance={viewer.doc} />
-            )}
-          </div>
-        )}
-      </ReceiptOverlay>
+        onClose={() => setDocPreview(null)}
+      />
     </div>
   );
 }

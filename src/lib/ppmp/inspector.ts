@@ -5,8 +5,10 @@ import {
   HEADER_MIN_SCORE,
   isHelperRow,
   isPivotHeaderRow,
+  layoutFingerprint,
   normalizeHeader,
   scoreHeaderRow,
+  type SynonymMap,
 } from "./aliases";
 import { rawText } from "./cells";
 import type { SheetProfile, ValidationIssue, WorkbookProfile } from "./types";
@@ -68,7 +70,17 @@ function findOfficeBanner(sheets: ScannedSheet[]): string | null {
   return null;
 }
 
-function profileSheet(scanned: ScannedSheet): { profile: SheetProfile; pivot: boolean } {
+function headerSnapshot(ws: ExcelJS.Worksheet, rowNumber: number, colCount: number): string[] {
+  const last = Math.min(Math.max(colCount, 1), 40);
+  const row = ws.getRow(rowNumber);
+  const labels: string[] = [];
+  for (let c = 1; c <= last; c++) {
+    labels.push(rawText(row.getCell(c).value).replace(/\s+/g, " ").trim());
+  }
+  return labels;
+}
+
+function profileSheet(scanned: ScannedSheet, synonyms?: SynonymMap): { profile: SheetProfile; pivot: boolean } {
   const { ws, grid } = scanned;
   // Use pre-scan dimensions: getCell() above materialized cells, which would
   // otherwise inflate ws.columnCount to the scan width.
@@ -80,6 +92,8 @@ function profileSheet(scanned: ScannedSheet): { profile: SheetProfile; pivot: bo
     cols: colCount,
     headerRow: null,
     headerScore: 0,
+    headerLabels: [],
+    headerFingerprint: null,
     skipReason: null,
   };
 
@@ -105,15 +119,23 @@ function profileSheet(scanned: ScannedSheet): { profile: SheetProfile; pivot: bo
   grid.forEach((cells, i) => {
     const norm = cells.map(normalizeHeader);
     if (isHelperRow(norm)) return;
-    const score = scoreHeaderRow(norm);
+    const score = scoreHeaderRow(norm, synonyms);
     if (score > bestScore) {
       bestScore = score;
       bestRow = i + 1; // 1-indexed
     }
   });
   if (bestScore >= HEADER_MIN_SCORE) {
+    const labels = headerSnapshot(ws, bestRow, colCount);
     return {
-      profile: { ...base, kind: "LINE_LIST", headerRow: bestRow, headerScore: bestScore },
+      profile: {
+        ...base,
+        kind: "LINE_LIST",
+        headerRow: bestRow,
+        headerScore: bestScore,
+        headerLabels: labels,
+        headerFingerprint: layoutFingerprint(labels),
+      },
       pivot: false,
     };
   }
@@ -144,7 +166,7 @@ function profileSheet(scanned: ScannedSheet): { profile: SheetProfile; pivot: bo
  */
 export async function inspectWorkbook(
   bytes: Uint8Array,
-  opts: { filename?: string } = {}
+  opts: { filename?: string; synonyms?: SynonymMap } = {}
 ): Promise<WorkbookProfile> {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(bytes as unknown as ArrayBuffer);
@@ -172,7 +194,7 @@ export async function inspectWorkbook(
   const scanned = wb.worksheets.map(scanSheet);
   const sheets: SheetProfile[] = [];
   for (const s of scanned) {
-    const { profile, pivot } = profileSheet(s);
+    const { profile, pivot } = profileSheet(s, opts.synonyms);
     sheets.push(profile);
     if (profile.kind === "SKIP" && profile.skipReason === "header not recognized") {
       issues.push({

@@ -1,6 +1,5 @@
 import type { ComponentType, SVGProps } from "react";
 import {
-  ArrowLeftRight,
   BarChart3,
   Boxes,
   CalendarCheck,
@@ -114,12 +113,6 @@ export function buildPersonnelNav({
       icon: FileText,
       links: [
         {
-          label: "PAR / ICS",
-          href: "/personnel/issuances",
-          description: "Accountability documents",
-          icon: ArrowLeftRight,
-        },
-        {
           label: "Documents",
           href: "/personnel/documents",
           description: "RIS, PAR, ICS, AIR files",
@@ -169,7 +162,7 @@ export function buildPersonnelNav({
         {
           label: "PPMP",
           href: "/personnel/ppmp",
-          description: "Procurement planning",
+          description: "Procurement planning & analysis",
           icon: CalendarCheck,
         },
         {

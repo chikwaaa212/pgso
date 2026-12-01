@@ -51,7 +51,7 @@ PGSO-PSMS is the operating system of a Provincial General Services Office. It co
 | Area | What it solves |
 | --- | --- |
 | **Receiving** | Log supplier deliveries, record what actually arrived, inspect it, and generate the Acceptance and Inspection Report (AIR/IAR). |
-| **Inventory and assets** | Move accepted goods into stock or the asset registry, track quantities and values, and know what is available, in use, under repair, or retired. |
+| **Inventory and assets** | Move accepted goods into stock or the asset registry, track quantities and values, and know what is available, in use, under repair, or disposed. |
 | **Accountability** | Issue property to employees with the correct PAR or ICS document, with signatures, quantities, and totals captured on the record. |
 | **Employee services** | Let employees view their assigned property, download their documents, submit transfer/repair/new-assignment requests, and track their status. |
 | **Planning and oversight** | Validate PPMP workbooks, analyse trends and anomalies, forecast demand, draft a procurement plan, scan QR codes, and review the audit trail. |
@@ -148,13 +148,13 @@ Employees have three pages, intentionally kept simple.
 - Quick access to current requests and documents.
 - First-login profile completion gate.
 
-#### My Assets — `/employee/assets`
+#### Assigned — `/employee/assigned`
 
-- List of assets and stock currently assigned to the signed-in employee.
-- Search and filter.
-- View asset details, condition, status, and assignment.
-- Open and download the employee's **PAR** or **ICS** accountability document.
+- List of assets and stock currently assigned to the signed-in employee, as a data table.
+- Tab filter for **Assigned to me** vs **Transferred to me**.
+- Search, status, condition, and received/source details.
 - View QR identifiers on property rows and open the QR code for a completed request.
+- The old `/employee/assets` URL permanently redirects here.
 
 #### My Requests — `/employee/requests`
 
@@ -221,7 +221,7 @@ The personnel portal is the operational core of the system.
 - Asset detail page for viewing and editing.
 - QR code generation and display.
 - **Per-piece tracking:** every physical unit gets its own immutable item code (`AST_ITM_CODE_0001`) and QR tag. Creating, importing, editing, or stocking an asset lot keeps the piece records in step, and assigning a lot stamps the holder and issuance on the claimed pieces. Scan a piece tag to open its own detail page with holder and assignment record.
-- Assignment state: available, in use, maintenance, retired.
+- Assignment state: available, in use, maintenance, disposed.
 - Only available and unassigned assets can be issued.
 
 #### Documents — `/personnel/documents`
@@ -243,12 +243,12 @@ A single document hub with tabs:
 - Download or print the official layout.
 - Viewed state is tracked per user per document.
 
-#### PAR / ICS — `/personnel/issuances`
+#### PAR / ICS — `/personnel/issuances/[id]`
 
-- List of accountability documents with type, document number, date, quantity, unit cost, total amount, and employee.
-- Detail view with the full issuance snapshot.
+- Detail view with the full issuance snapshot for a selected accountability document.
 - Download PAR or ICS as `.xlsx`.
 - Supports both single-line and consolidated multi-line documents.
+- The list of accountability documents lives in the Documents hub (`/personnel/documents`).
 
 #### Issues — `/personnel/issues`
 
@@ -287,9 +287,10 @@ A single document hub with tabs:
 
 #### PPMP — `/personnel/ppmp`
 
-- Upload `.xlsx` PPMP workbooks.
-- Inspect and validate uploaded files.
-- Run **Analytics** and **Planning**.
+- Procurement-analysis dashboard: upload `.xlsx`/`.csv` PPMP workbooks from multiple offices, normalize and validate every line, and read Pareto, Kraljic, consolidation, price-outlier, scheduling/Q4, and contract-splitting signals.
+- Configure thresholds, procurement modes, office header mappings, and category supply-risk scores without a deploy.
+- Export the run to **Excel** or **PDF**. Findings are deterministic templates over computed numbers (no AI/LLM).
+- Open **Planning** (`/personnel/ppmp/planning`) or cross-year **Analytics** (`/personnel/ppmp/analytics`) from the sub-navigation.
 - See [section 8](#8-ppmp-analytics-and-planning).
 
 #### Reports — `/personnel/reports`
@@ -298,7 +299,7 @@ Descriptive-analytics workspace for the records the signed-in personnel can see:
 
 - **Aging & delays** — pending inspections, pending requests, and open repairs split into `0–3`, `4–7`, `8–14`, and `15+` day buckets. A record is *delayed* once it is older than 7 days; the page shows totals, overdue counts, the oldest open record, and a paged, filterable list.
 - **Quarterly issuance** — calendar-quarter (Q1 = Jan–Mar) PAR/ICS summary for a selected year: document counts, PAR/ICS split, quantity, amount, an 8-quarter trend, and top items / by office / by employee breakdowns. Consolidated multi-line documents count once in the summary and per line in the item table.
-- **Asset availability** — normalized current-status distribution from the same unified registry the Assets page shows (registered assets **plus** asset-kind lots stocked from passed inspections), with total items and units on hand, available (ready to issue), in-use (assigned to a custodian), and unavailable (out of stock, maintenance, retired, lost/disposed, or unrecorded) headline counts, percentages, and per-status rows with item/unit counts. Status history is not stored, so this is a distribution, not a trend.
+- **Asset availability** — normalized current-status distribution from the same unified registry the Assets page shows (registered assets **plus** asset-kind lots stocked from passed inspections), with total items and units on hand, available (ready to issue), in-use (assigned to a custodian), and unavailable (out of stock, maintenance, disposed, lost, or unrecorded) headline counts, percentages, and per-status rows with item/unit counts. Status history is not stored, so this is a distribution, not a trend.
 - **Download XLSX** produces official ExcelJS workbooks with the report period, applied filters, generation timestamp, and threshold assumptions in the header.
 
 #### QR Scanner — `/personnel/scan`
@@ -375,7 +376,7 @@ Manage the reference data used throughout the system:
 | Route | Purpose |
 | --- | --- |
 | `/employee/dashboard` | Employee overview |
-| `/employee/assets` | Assigned property and documents |
+| `/employee/assigned` | Assigned | Assigned property and transfers |
 | `/employee/requests` | Submit and track requests |
 
 ### 4.3 Personnel routes
@@ -396,7 +397,6 @@ Manage the reference data used throughout the system:
 | `/personnel/assets/[id]` | Asset detail |
 | `/personnel/assets/stock/[id]` | Stock detail |
 | `/personnel/documents` | Document hub |
-| `/personnel/issuances` | PAR / ICS list |
 | `/personnel/issuances/[id]` | PAR / ICS detail |
 | `/personnel/issues` | Issued-items ledger and completed requests |
 | `/personnel/requests` | Request queue |
@@ -404,9 +404,9 @@ Manage the reference data used throughout the system:
 | `/personnel/repairs/[id]` | Repair detail |
 | `/personnel/logs` | Personal audit trail |
 | `/personnel/templates` | Downloadable templates |
-| `/personnel/ppmp` | PPMP file vault |
-| `/personnel/ppmp/analytics` | PPMP analytics |
-| `/personnel/ppmp/planning` | PPMP planning |
+| `/personnel/ppmp` | PPMP procurement analysis |
+| `/personnel/ppmp/analytics` | Cross-year PPMP analytics |
+| `/personnel/ppmp/planning` | PPMP file vault and planning |
 | `/personnel/reports` | Aging, quarterly issuance, and asset-condition reports |
 | `/personnel/scan` | QR scanner |
 
@@ -682,7 +682,7 @@ See [section 8](#8-ppmp-analytics-and-planning).
 | `available` | In the registry, not assigned |
 | `in use` | Assigned to an employee |
 | `maintenance` | Under repair |
-| `retired` | Disposed / no longer serviceable |
+| `disposed` | Disposed / no longer serviceable |
 
 Condition is tracked separately (`good`, `serviceable`, `unserviceable`, etc., depending on the record source).
 
@@ -788,15 +788,45 @@ The PPMP module turns procurement workbooks into evidence-backed analysis. It is
 - `/personnel/ppmp`, `/personnel/ppmp/analytics`, `/personnel/ppmp/planning`
 - `/super-admin/ppmp`, `/super-admin/ppmp/analytics`, `/super-admin/ppmp/planning`
 
-### 8.1 Uploading files
+### 8.1 Procurement analysis
+
+The PPMP landing page (`/personnel/ppmp`) is a multi-office procurement-analysis workspace. It complements the cross-year analytics and the planning draft:
+
+1. Upload one or more `.xlsx` or `.csv` PPMP workbooks (max 10 MB each) from the dashboard, or reuse previously uploaded files.
+2. Select the files to combine and run the analysis.
+3. Review the computed sections:
+
+| Section | What it shows |
+| --- | --- |
+| **Overview** | Total ABC, offices, categories, calculation mismatches, blank modes, Q4 spend share, and flagged items |
+| **Pareto / ABC** | Category, office and item spend with cumulative percentages and configurable A/B/C cut-offs |
+| **Kraljic** | Category spend vs. supply-risk score (1–5), split into Strategic, Leverage, Bottleneck, and Routine |
+| **Consolidation** | The same item and unit appearing in two or more offices |
+| **Price outliers** | Unit prices above a configurable percentage of the median for the same item/unit, once enough comparable lines exist |
+| **Schedule / Q4** | Monthly and quarterly distribution, Q4 bunching by office, and unscheduled lines |
+| **Contract splitting** | Same-office, same-category groups of small purchases whose combined value exceeds the configured cap (a review flag, not a legal finding) |
+| **Findings** | Plain-language templates with the triggering `ruleId`, computed numbers, and links to source rows — including large single-line lots and vague descriptions |
+| **Data quality** | Per-file score, sheet totals vs. parsed lines, and row-level errors/warnings (quantity × unit price ≠ total ABC, blank mode, invalid month, duplicates, missing values) |
+
+Outputs and configuration:
+
+- **Excel** export contains every section plus the normalized line table; **PDF** uses the local LibreOffice renderer and returns a clear 503 when it is unavailable.
+- Thresholds (Pareto cut-offs, Kraljic spend, Q4, splitting, line tolerance, large-lot amount, outlier minimum lines), allowed procurement modes, mode synonyms, office aliases, and vague terms are stored in `ppmp_procurement_settings` and editable under **Settings**.
+- Column mapping is auto-detected by header aliases **and** value shape, previews the first parsed rows, and can be approved per office and per layout fingerprint. Approved header spellings are saved to `ppmp_header_synonyms`, so a renamed layout maps automatically next time.
+- Category supply-risk scores are stored in `ppmp_category_risk` and drive the Kraljic quadrants.
+- No LLM, AI API, or external service is used by this pipeline. It runs fully offline inside the server.
+
+Implementation notes and the Phase 2 plan (predictive risk scoring from historical APP/PMR data) are in [`docs/plans/PPMP-PROCUREMENT-ANALYSIS.md`](docs/plans/PPMP-PROCUREMENT-ANALYSIS.md).
+
+### 8.2 Uploading files
 
 1. Open **PPMP**.
-2. Upload an `.xlsx` workbook (max 10 MB).
+2. Upload an `.xlsx` or `.csv` file (max 10 MB) from the analysis dashboard or the planning screen.
 3. The system parses sheets, detects fiscal years, counts usable rows, and records the SHA-256 hash.
 4. Duplicate uploads are identified by hash so the same workbook is not stored twice for the same user.
 5. Uploaded files appear in the vault and can be selected for analysis or planning.
 
-### 8.2 Analytics
+### 8.3 Analytics
 
 Analytics answers: *what happened across the PPMP years, and what looks unusual?*
 
@@ -817,7 +847,7 @@ Select up to three files, validate them, then run the analysis. The report inclu
 
 Every finding carries an **evidence reference**: file name, sheet, row, item, quantity, unit, budget, fiscal year, and hash prefix. This makes the analysis auditable rather than a black box.
 
-### 8.3 Planning
+### 8.4 Planning
 
 Planning answers: *what should next year's PPMP look like?*
 
@@ -850,7 +880,7 @@ Outputs include:
 
 > Forecasts are decision support, not procurement authority. The `limitations` and low-confidence warnings must be reviewed before the plan is used.
 
-### 8.4 Analysis configuration
+### 8.5 Analysis configuration
 
 The analysis engine uses stored configuration values:
 

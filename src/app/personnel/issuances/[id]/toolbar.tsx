@@ -11,6 +11,8 @@ import {
   IssuanceAttachButton,
   IssuanceRemoveButton,
 } from "@/components/personnel/IssuanceAttach";
+import { issuanceDocSlug } from "@/lib/issuance-rules";
+import { printPdf } from "@/lib/print-pdf";
 import styles from "./report.module.css";
 
 export function IssuanceToolbar({
@@ -22,10 +24,8 @@ export function IssuanceToolbar({
   docType: string;
   imageUrl: string | null;
 }) {
-  const isPar = docType === "PAR";
-  const excelHref = isPar
-    ? `/api/personnel/issuances/${issuanceId}/par-xlsx`
-    : `/api/personnel/issuances/${issuanceId}/ics-xlsx`;
+  const excelHref = `/api/personnel/issuances/${issuanceId}/${issuanceDocSlug(docType)}`;
+  const pdfHref = `/api/personnel/issuances/${issuanceId}/pdf`;
   const [copied, setCopied] = useState(false);
 
   async function copyLink() {
@@ -43,7 +43,7 @@ export function IssuanceToolbar({
       <button
         type="button"
         className={styles.btnPrimary}
-        onClick={() => window.print()}
+        onClick={() => printPdf(pdfHref)}
         title="Print this form or save it as a PDF"
       >
         <Printer size={13} aria-hidden="true" />

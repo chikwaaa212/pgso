@@ -37,7 +37,7 @@ import { cn } from "@/lib/utils";
 import { classifyCondition } from "@/lib/reporting";
 
 const CONDITION_OPTIONS = ["serviceable", "unserviceable"];
-const STATUS_OPTIONS = ["available", "in use", "maintenance", "retired"];
+const STATUS_OPTIONS = ["available", "in use", "maintenance", "disposed"];
 const FUEL_OPTIONS = ["gasoline", "diesel", "electric", "hybrid"];
 
 const inputCls = cn(

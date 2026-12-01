@@ -6,6 +6,7 @@ export const REQUEST_TYPES = [
   'new_assignment',
   'repair',
   'disposal',
+  'return',
   'stock_replenishment',
 ] as const
 export type RequestType = (typeof REQUEST_TYPES)[number]
@@ -23,6 +24,7 @@ export function requestTypeLabel(t: string | null) {
   if (t === 'new_assignment') return 'New Assignment'
   if (t === 'repair') return 'Repair'
   if (t === 'disposal') return 'Disposal'
+  if (t === 'return') return 'Return'
   if (t === 'stock_replenishment') return 'Stock Replenishment'
   if (!t) return '—'
   return t.charAt(0).toUpperCase() + t.slice(1).replace(/_/g, ' ')

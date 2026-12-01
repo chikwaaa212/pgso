@@ -2,14 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import {
-  CircleCheck,
-  Clock3,
-  LoaderCircle,
-  PackageSearch,
-  Plus,
-  Wrench,
-} from "lucide-react";
+import { PackageSearch, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { Card } from "@/components/ui/card";
 import { PageHeader } from "@/components/personnel/PageHeader";
@@ -43,7 +36,6 @@ import { useCachedAction } from "@/hooks/use-cached-action";
 import { useReceipt } from "@/hooks/use-receipt";
 import { buildQueryKey, resourcePrefix } from "@/lib/query-keys";
 import { CLIENT_CACHE_KEYS, bustClientCache } from "@/lib/client-cache";
-import { portalFromPathname } from "@/lib/portal-path";
 import { cn } from "@/lib/utils";
 import RepairsLoading from "./loading";
 import { RepairReceipt } from "./repair-receipt";
@@ -152,7 +144,6 @@ function PersonnelRepairsContent() {
   // Super Admin reuses this page (same list, actions, dialogs and receipts).
   // Personnel see the tickets they logged; admins see every ticket and can
   // log new ones directly.
-  const isAdminPortal = portalFromPathname(pathname) === "super-admin";
   const [query, setQuery] = useState(searchParams.get("q") ?? "");
   const [statusTab, setStatusTab] = useState<StatusTab>(() => {
     const fromUrl = searchParams.get("status");
@@ -376,18 +367,6 @@ function PersonnelRepairsContent() {
     safePage * pageSize
   );
 
-  const stats = useMemo(() => {
-    let pending = 0;
-    let inProgress = 0;
-    let completed = 0;
-    for (const r of rows) {
-      if (r.status === "completed") completed += 1;
-      else if (r.status === "in_progress") inProgress += 1;
-      else pending += 1;
-    }
-    return { total: rows.length, pending, inProgress, completed };
-  }, [rows]);
-
   const clearFilters = () => {
     setQuery("");
     setStatusTab("all");
@@ -540,16 +519,7 @@ function PersonnelRepairsContent() {
   return (
     <section className={styles.section}>
       <PageHeader
-        eyebrow="Maintenance"
         title="Repairs"
-        subtitle={
-          isAdminPortal
-            ? "Every repair ticket across all personnel — from pending drop-offs to completed receipts."
-            : "Only the repair tickets you logged, in one place — from pending drop-offs to completed receipts."
-        }
-        meta={`${pageData ? fmtNumber(stats.total) : "—"} ticket${
-          stats.total === 1 ? "" : "s"
-        } ${isAdminPortal ? "across all personnel" : "in your queue"}`}
         actions={
           <div className={styles.actions}>
             <Button
@@ -572,78 +542,6 @@ function PersonnelRepairsContent() {
           {actionError}
         </p>
       ) : null}
-
-      <div className={rep.summary}>
-        <div className={stockStyles.summaryCard}>
-          <span className={stockStyles.summaryIcon}>
-            <Wrench size={16} aria-hidden="true" />
-          </span>
-          <div className={stockStyles.summaryBody}>
-            <p className={stockStyles.summaryLabel}>Total tickets</p>
-            <p className={stockStyles.summaryValue}>
-              {pageData ? fmtNumber(stats.total) : "—"}
-            </p>
-            <p className={stockStyles.summaryMeta}>
-              {isAdminPortal
-                ? "All repair tickets across personnel"
-                : "Repair tickets you logged"}
-            </p>
-          </div>
-        </div>
-
-        <div
-          className={stockStyles.summaryCard}
-          data-tone={stats.pending > 0 ? "warn" : undefined}
-        >
-          <span className={stockStyles.summaryIcon}>
-            <Clock3 size={16} aria-hidden="true" />
-          </span>
-          <div className={stockStyles.summaryBody}>
-            <p className={stockStyles.summaryLabel}>Pending</p>
-            <p className={stockStyles.summaryValue}>
-              {pageData ? fmtNumber(stats.pending) : "—"}
-            </p>
-            <p className={stockStyles.summaryMeta}>
-              {stats.pending > 0
-                ? "Waiting to be started"
-                : "Nothing waiting to start"}
-            </p>
-          </div>
-        </div>
-
-        <div
-          className={stockStyles.summaryCard}
-          data-tone={stats.inProgress > 0 ? "info" : undefined}
-        >
-          <span className={stockStyles.summaryIcon}>
-            <LoaderCircle size={16} aria-hidden="true" />
-          </span>
-          <div className={stockStyles.summaryBody}>
-            <p className={stockStyles.summaryLabel}>In progress</p>
-            <p className={stockStyles.summaryValue}>
-              {pageData ? fmtNumber(stats.inProgress) : "—"}
-            </p>
-            <p className={stockStyles.summaryMeta}>
-              Currently being repaired
-            </p>
-          </div>
-        </div>
-
-        <div className={stockStyles.summaryCard}>
-          <span className={stockStyles.summaryIcon}>
-            <CircleCheck size={16} aria-hidden="true" />
-          </span>
-          <div className={stockStyles.summaryBody}>
-            <p className={stockStyles.summaryLabel}>Completed</p>
-            <p className={stockStyles.summaryValue}>
-              {pageData ? fmtNumber(stats.completed) : "—"}
-            </p>
-            <p className={stockStyles.summaryMeta}>
-              Closed with a receipt
-            </p>
-          </div>
-        </div>
-      </div>
 
       <div className={rep.tabsRow}>
         <div className={air.tabs} role="tablist" aria-label="Filter by status">

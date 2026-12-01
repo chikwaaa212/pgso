@@ -1,12 +1,11 @@
 import { Card } from "@/components/ui/card";
-import { CheckCheck, ClipboardList, Clock, Inbox, Plus } from "lucide-react";
+import { Plus, RefreshCw } from "lucide-react";
 import req from "./page.module.css";
 
 /**
  * Requests-specific skeleton — mirrors PersonnelRequestsPage 1:1
- * (eyebrow + header + live count + yellow action, three summary tiles,
- * status tabs + instant search + type filter, then the 9-column table and
- * pager) so content swaps in without layout shift.
+ * (title + actions, status tabs + instant search + type filter, then the
+ * 7-column table and pager) so content swaps in without layout shift.
  *
  * Static chrome renders as real text and real classes; only live values are
  * pulse placeholders sized to the real cells.
@@ -21,26 +20,13 @@ const STATUS_TABS = [
 ] as const;
 
 const HEADERS = [
-  "Requested by",
-  "Assigned to",
-  "Type",
+  "Requester",
   "Item",
-  "Details",
   "Requested",
-  "Resolved",
   "Status",
-  "Actions",
-] as const;
-
-const SUMMARY = [
-  { label: "In your queue", meta: "All statuses sent to you", tone: "info", Icon: Inbox },
-  { label: "Pending in queue", meta: "Needs your decision", tone: "warn", Icon: Clock },
-  {
-    label: "Approved in queue",
-    meta: "Completed · ready to close out",
-    tone: "ok",
-    Icon: CheckCheck,
-  },
+  "QR record",
+  "Documents",
+  "Evaluate",
 ] as const;
 
 function TextPulse({ className }: { className: string }) {
@@ -59,44 +45,22 @@ export default function RequestsLoading() {
       aria-busy="true"
       aria-label="Loading requests"
     >
-      {/* Header — same structure and copy as the real page. */}
+      {/* Header — same structure as the real page (title + actions). */}
       <header className={req.header}>
         <div className={req.headerText}>
-          <span className={req.eyebrow}>
-            <ClipboardList size={13} aria-hidden="true" />
-            Request queue
-          </span>
           <h1 className={req.title}>Requests</h1>
-          <p className={req.subtitle}>
-            Review requests sent to you, then approve, reject, or complete them.
-            Use “New request” to file one for an employee.
-          </p>
         </div>
         <div className={req.headerActions} aria-hidden="true">
           <span className="inline-flex h-8 items-center gap-2 rounded-[4px] border border-[var(--color-yellow-600)] bg-[var(--color-yellow-500)] px-3.5 text-xs font-semibold text-[var(--color-navy-900)]">
             <Plus size={14} aria-hidden="true" />
             New request
           </span>
+          <span className="inline-flex h-8 items-center gap-2 rounded-[4px] border border-[var(--color-yellow-600)] bg-[var(--color-yellow-500)] px-3.5 text-xs font-semibold text-[var(--color-navy-900)]">
+            <RefreshCw size={14} aria-hidden="true" />
+            Refresh
+          </span>
         </div>
       </header>
-
-      {/* Summary tiles — same three cards, tones, and labels. */}
-      <div className={req.summary} aria-hidden="true">
-        {SUMMARY.map(({ label, meta, tone, Icon }) => (
-          <article key={label} className={req.summaryCard} data-tone={tone}>
-            <span className={req.summaryIcon}>
-              <Icon size={16} aria-hidden="true" />
-            </span>
-            <div className={req.summaryBody}>
-              <p className={req.summaryLabel}>{label}</p>
-              <p className={req.summaryValue}>
-                <TextPulse className="my-0.5 inline-block h-6 w-10" />
-              </p>
-              <p className={req.summaryMeta}>{meta}</p>
-            </div>
-          </article>
-        ))}
-      </div>
 
       <Card className={req.panel}>
         {/* Toolbar — status tabs + instant search + type filter. */}
@@ -128,7 +92,13 @@ export default function RequestsLoading() {
                 {HEADERS.map((h) => (
                   <th
                     key={h}
-                    className={h === "Actions" ? req.actionsHead : undefined}
+                    className={
+                      h === "Evaluate"
+                        ? req.actionsHead
+                        : h === "QR record" || h === "Documents"
+                          ? req.viewHead
+                          : undefined
+                    }
                   >
                     {h}
                   </th>
@@ -142,19 +112,7 @@ export default function RequestsLoading() {
                     <TextPulse className="h-3.5 w-24" />
                   </td>
                   <td>
-                    <TextPulse className="h-3.5 w-20" />
-                  </td>
-                  <td>
-                    <div className="h-[22px] w-24 animate-pulse rounded-full bg-navy-100" />
-                  </td>
-                  <td>
                     <TextPulse className="h-3.5 w-28" />
-                  </td>
-                  <td>
-                    <TextPulse className="h-3.5 w-36" />
-                  </td>
-                  <td>
-                    <TextPulse className="h-3.5 w-20" />
                   </td>
                   <td>
                     <TextPulse className="h-3.5 w-20" />
@@ -162,10 +120,15 @@ export default function RequestsLoading() {
                   <td>
                     <div className="h-[22px] w-16 animate-pulse rounded-full bg-navy-100" />
                   </td>
+                  <td className={req.viewCell}>
+                    <div className="h-6 w-[4.75rem] animate-pulse rounded-[4px] bg-navy-100" />
+                  </td>
+                  <td className={req.viewCell}>
+                    <div className="h-6 w-[4.5rem] animate-pulse rounded-[4px] bg-navy-100" />
+                  </td>
                   <td className={req.actionsCell}>
                     <div className={req.rowActions}>
                       <div className="h-6 w-[4.75rem] animate-pulse rounded-[4px] bg-navy-100" />
-                      <div className="h-6 w-[4rem] animate-pulse rounded-[4px] bg-navy-100" />
                     </div>
                   </td>
                 </tr>

@@ -89,13 +89,18 @@ export async function PersonnelNavbarLoader() {
  * with the navbar loader, so the badge counts cost no extra queries.
  */
 export async function PersonnelSidebarLoader() {
-  const stats = await getDashboardStats();
+  const [stats, sidebarUser] = await Promise.all([
+    getDashboardStats(),
+    getSidebarUser(),
+  ]);
   return (
     <PersonnelSidebar
       pendingInspections={stats.pendingInspections}
       pendingRequests={stats.pendingRequests}
       pendingRepairs={stats.pendingRepairs}
       totalDocuments={stats.totalDocuments}
+      userName={sidebarUser.name}
+      userDetail={sidebarUser.detail}
     />
   );
 }
