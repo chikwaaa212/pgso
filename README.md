@@ -1317,10 +1317,43 @@ npm run build
 npm start
 ```
 
+### PDF previews need LibreOffice
+
+The PAR/ICS/RIS preview (`/api/{personnel,employee}/issuances/:id/pdf`) and the
+PPMP PDF export render the filled Excel template with the local LibreOffice
+engine (`src/lib/xlsx-to-pdf.ts`). A plain Node host without it returns **503**
+and the UI falls back to the HTML form. The repository `Dockerfile` installs
+`libreoffice-calc` plus the template fonts, so the container is the supported
+way to get pixel-accurate PDFs.
+
+### Docker
+
+```bash
+docker build -t pgso .
+docker run --rm -p 10000:10000 --env-file .env.local pgso
+```
+
+The image runs `next start` on port `10000` and exposes `LIBREOFFICE_SOFFICE=/usr/bin/soffice`.
+
+### Render (Blueprint)
+
+The repo ships `render.yaml` and a `Dockerfile` tuned for Render:
+
+1. Push the branch to GitHub.
+2. In Render: **New → Blueprint**, pick the repository, and apply. Render builds the Docker image (including LibreOffice).
+3. When prompted, fill every `sync: false` environment variable from [section 11](#11-environment-variables). Set `NEXT_PUBLIC_APP_URL` to the public Render URL (for example `https://pgso.onrender.com`).
+4. The blueprint's **pre-deploy command** runs `prisma migrate deploy` against `DIRECT_URL`. On a `free` instance type, remove `preDeployCommand` and run `npx prisma migrate deploy` yourself before the first deploy.
+5. Set the Supabase redirect URL to `${NEXT_PUBLIC_APP_URL}/auth/callback`.
+
+You do **not** need to hand anyone a Render API key. Deploys run from the
+dashboard/GitHub integration. If you prefer the CLI, keep `RENDER_API_KEY` in
+your own shell or secret store — never commit it or paste it into a chat.
+
 ### Platform notes
 
 - Deploy to any Node.js host that supports Next.js 16 (Vercel, a container, or a Node server).
 - Configure all environment variables in the hosting platform, not in committed files.
+- Use one long-lived instance (Render `starter` or larger). LibreOffice conversions are serialised per process and the PDF cache lives on local disk.
 - Run `npm run db:migrate` as a release step against the production database.
 - Ensure the Supabase project has the required auth providers enabled and the redirect URL set to `${NEXT_PUBLIC_APP_URL}/auth/callback`.
 - Configure Upstash Redis for production; the app works without it but loses the middleware warm-path cache.
@@ -1328,13 +1361,14 @@ npm start
 
 ### Post-deploy checklist
 
-- [ ] `/api/health` responds.
+- [ ] `/api/health` responds with `"pdf": true` (proves LibreOffice is installed).
 - [ ] Sign-in works for each role.
 - [ ] Pending accounts are blocked with the correct notice.
 - [ ] A Super Admin can approve a user.
 - [ ] A delivery can be logged and inspected.
 - [ ] A passed inspection stocks automatically, with or without an AIR/IAR.
 - [ ] A PAR is generated above ₱50,000 and an ICS at or below it.
+- [ ] **A PAR/ICS preview opens as PDF (proves LibreOffice is installed).**
 - [ ] Documents download as valid `.xlsx` files.
 - [ ] QR codes resolve.
 - [ ] PPMP upload, analysis, and planning work.

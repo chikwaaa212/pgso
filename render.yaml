@@ -1,0 +1,60 @@
+# Render Blueprint for PGSO-PSMS.
+#
+# Deploy with: Render Dashboard → New → Blueprint → pick this repository.
+# Render reads this file, builds the Dockerfile (which includes LibreOffice for
+# PAR/ICS/RIS PDF previews) and prompts for every `sync: false` secret.
+#
+# Secrets are NEVER stored in this file. Do not put API keys or connection
+# strings here — enter them in the Render dashboard when prompted.
+
+services:
+  - type: web
+    name: pgso
+    runtime: docker
+    plan: starter # always-on; `free` spins down and makes LibreOffice cold-start
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    numInstances: 1
+
+    # Runs against the production database before the new version goes live.
+    # Requires a paid instance type; remove it on `free` and run
+    # `npx prisma migrate deploy` manually instead.
+    preDeployCommand: prisma migrate deploy
+
+    envVars:
+      - key: NODE_ENV
+        value: production
+
+      # LibreOffice binary bundled in the image (used by the PDF routes).
+      - key: LIBREOFFICE_SOFFICE
+        value: /usr/bin/soffice
+
+      # ── Required ────────────────────────────────────────────────────────────
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_URL
+        sync: false
+      - key: NEXT_PUBLIC_SUPABASE_URL
+        sync: false
+      - key: NEXT_PUBLIC_SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: NEXT_PUBLIC_APP_URL
+        sync: false # set to the public Render URL, e.g. https://pgso.onrender.com
+
+      # ── Recommended ─────────────────────────────────────────────────────────
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
+
+      # ── Optional bootstrap (first Super Admin only) ─────────────────────────
+      - key: SUPER_ADMIN_EMAIL
+        sync: false
+      - key: SUPER_ADMIN_PASSWORD
+        sync: false
+      - key: SUPER_ADMIN_NAME
+        sync: false

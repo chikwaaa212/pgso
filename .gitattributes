@@ -4,3 +4,10 @@ src/prisma/ops.json linguist-generated
 src/prisma/migration.json linguist-generated
 migrations/snapshots/**/contract.json linguist-generated
 migrations/snapshots/**/contract.d.ts linguist-generated
+
+# Container/Render files must keep LF endings or Docker build steps break on
+# Windows checkouts (core.autocrlf=true).
+Dockerfile text eol=lf
+.dockerignore text eol=lf
+render.yaml text eol=lf
+*.sh text eol=lf
