@@ -134,7 +134,6 @@ describe("users + logs Page readers", () => {
 describe("converted pages fetch windows, not snapshots", () => {
   for (const [file, fetcher] of [
     ["../app/super-admin/users/page.tsx", "getUsersPage"],
-    ["../app/super-admin/stocks/page.tsx", "getInventoryPage"],
     ["../app/super-admin/issues/page.tsx", "getPublicIssuesPage"],
   ] as const) {
     it(`${file}: server window + server total + pager`, () => {
@@ -145,6 +144,16 @@ describe("converted pages fetch windows, not snapshots", () => {
       assert.ok(!/take:\s*(300|500)/.test(body), "no bulk take on the page");
     });
   }
+  it("super-admin stocks: one bounded window, then local search/filter/page", () => {
+    const body = src("../app/super-admin/stocks/page.tsx");
+    assert.ok(body.includes("getInventoryPage"), "must fetch via getInventoryPage");
+    assert.match(body, /pageSize: FETCH_LIMIT/);
+    assert.match(body, /const filtered = useMemo/);
+    assert.match(body, /filtered\.slice/);
+    assert.match(body, /TablePager/);
+    // Search must not be a server filter any more — typing filters in memory.
+    assert.match(body, /getInventoryPage\(\{ page: 1, pageSize: FETCH_LIMIT \}\)/);
+  });
   it("super-admin logs table: server window + server total + pager", () => {
     const body = src("../app/super-admin/logs/logs-table.tsx");
     assert.ok(body.includes("getLogsPage"), "must fetch via getLogsPage");
@@ -225,7 +234,7 @@ describe("converted pages fetch windows, not snapshots", () => {
     assert.match(detail, /InspectionForm/);
   });
   it("inventory/issues reuse the shared (global-scope) readers", () => {
-    assert.match(src("../app/super-admin/stocks/page.tsx"), /pageSize: PAGE_SIZE/);
+    assert.match(src("../app/super-admin/stocks/page.tsx"), /pageSize: FETCH_LIMIT/);
     assert.match(src("../app/super-admin/issues/page.tsx"), /FIXED_PAGE_SIZE/);
   });
 });

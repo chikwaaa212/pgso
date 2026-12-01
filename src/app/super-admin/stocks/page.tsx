@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
   ArrowUpRight,
@@ -72,6 +72,9 @@ const LEVEL_FILTERS: Array<{ value: "all" | Level; label: string }> = [
   { value: "ok", label: "In stock" },
   { value: "none", label: "No threshold" },
 ];
+
+/** The whole stock window is loaded once; search/filter/page stay local. */
+const FETCH_LIMIT = 1000;
 
 const NUMBER = new Intl.NumberFormat("en-PH");
 const COST = new Intl.NumberFormat("en-PH", {
@@ -307,15 +310,44 @@ export default function SuperAdminInventoryPage() {
 
 function SuperAdminInventoryContent() {
   const searchParams = useSearchParams();
-  // Server-paged window (PAGE_SIZE) via the shared inventory reader:
-  // the DB returns only the window + exact total per filter set (60s,
-  // busted by stock/threshold writes). Header alerts read the global stats
-  // snapshot (not the window) so counts stay exact while paging.
+  const router = useRouter();
+  const pathname = usePathname();
+  // One stock read: the window is loaded once, then search, level, and paging
+  // run in memory so results paint on the same keystroke with no refetch and
+  // no stale page. Header alerts read the global stats snapshot (not the
+  // window) so counts stay exact while paging.
   const [query, setQuery] = useState(searchParams.get("q") ?? "");
-  const debouncedQuery = useDebouncedValue(query, 300);
-  const [level, setLevel] = useState<"all" | Level>("all");
-  const [page, setPage] = useState(1);
+  const [level, setLevel] = useState<"all" | Level>(
+    (searchParams.get("level") as "all" | Level) ?? "all"
+  );
+  const [page, setPage] = useState(Math.max(1, Number(searchParams.get("page")) || 1));
   const [tab, setTab] = useState<Tab>("ledger");
+  // Only the URL write is debounced — the table reads `query` directly so
+  // typing filters results on the same keystroke, with no fetch involved.
+  const debouncedQuery = useDebouncedValue(query, 300);
+
+  // URL persistence: page/search/level survive reload + back-navigation.
+  const setUrl = useCallback(
+    (next: Record<string, string | null>) => {
+      const params = new URLSearchParams(searchParams.toString());
+      for (const [k, v] of Object.entries(next)) {
+        if (v === null || v === "" || v === "all") params.delete(k);
+        else params.set(k, v);
+      }
+      router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+    },
+    [searchParams, router, pathname]
+  );
+
+  useEffect(() => {
+    setUrl({
+      page: page === 1 ? null : String(page),
+      q: debouncedQuery || null,
+      level,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, debouncedQuery, level]);
+
   const {
     data: paged,
     loading,
@@ -325,16 +357,37 @@ function SuperAdminInventoryContent() {
     buildQueryKey({
       module: "super-admin",
       resource: "inventory",
-      page,
-      filters: { q: debouncedQuery, level },
+      page: 1,
+      pageSize: FETCH_LIMIT,
+      filters: { kind: "all" },
     }),
-    () => getInventoryPage({ page, pageSize: PAGE_SIZE, q: debouncedQuery, level }),
+    () => getInventoryPage({ page: 1, pageSize: FETCH_LIMIT }),
     { staleTime: 60_000 }
   );
   const rows = useMemo(() => paged?.rows ?? [], [paged]);
-  const total = paged?.total ?? 0;
+
+  // Local filtering + paging over the loaded stock window.
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return rows.filter((row) => {
+      if (level !== "all" && levelOf(row) !== level) return false;
+      if (!needle) return true;
+      return [
+        row.item_name,
+        row.account_code,
+        row.account_title,
+        row.account_name,
+        row.location,
+        row.unit,
+        row.category,
+      ].some((value) => value != null && value.toLowerCase().includes(needle));
+    });
+  }, [rows, query, level]);
+
+  const total = filtered.length;
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const safePage = Math.min(Math.max(1, page), pageCount);
+  const visible = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
   const { data: statsData, refresh: refreshStats } = useCachedAction(
     buildQueryKey({ module: "super-admin", resource: "inventory-stats" }),
     getInventoryStats,
@@ -609,7 +662,7 @@ function SuperAdminInventoryContent() {
             </div>
           </div>
 
-          {rows.length === 0 ? (
+          {visible.length === 0 ? (
             hasFilters ? (
               <EmptySearchState
                 description="Try a different search term, account code, or stock level."
@@ -642,7 +695,7 @@ function SuperAdminInventoryContent() {
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((item) => {
+                  {visible.map((item) => {
                     const rowLevel = levelOf(item);
                     const isSelected = selectedId === item.id;
                     const people = item.assignees ?? [];
@@ -874,7 +927,7 @@ function SuperAdminInventoryContent() {
           </div>
         </div>
 
-        {rows.length === 0 ? (
+        {visible.length === 0 ? (
           <div className={styles.empty}>
             <span className={styles.emptyIcon} aria-hidden="true">
               {hasFilters ? <PackageSearch size={20} /> : <CircleSlash size={20} />}
@@ -907,7 +960,7 @@ function SuperAdminInventoryContent() {
                 </tr>
               </thead>
               <tbody>
-                {rows.map((r) => {
+                {visible.map((r) => {
                   const rowLevel = levelOf(r);
                   const rec = recommendationFor(r);
                   return (
