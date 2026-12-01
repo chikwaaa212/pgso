@@ -110,7 +110,7 @@ function itemName(label: string | null, accountCode: string | null) {
 }
 
 /** Transfers and new assignments are closed through the issuance evaluation
- *  (check → PAR/ICS → sign → record), so they never get a plain Approve. */
+ *  (check → RIS/PAR/ICS → sign → record), so they never get a plain Approve. */
 function requiresEvaluation(requestType: string | null) {
   return requestType === "transfer" || requestType === "new_assignment";
 }
@@ -1124,7 +1124,7 @@ function PersonnelRequestsContent() {
                                 className={req.rowAction}
                                 title={
                                   r.request_type === "transfer"
-                                    ? "Evaluate the transfer and prepare its PAR/ICS"
+                                    ? "Evaluate the transfer and prepare its RIS/PAR/ICS"
                                     : "Review the items and issue them to the employee"
                                 }
                                 onClick={() => {

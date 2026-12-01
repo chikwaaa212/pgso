@@ -373,9 +373,11 @@ export function IssuanceEvaluateDialog({
     () => initialRows(request, presetAssetId, rowKindLock).length + 1
   );
   const [isForIssuance, setIsForIssuance] = useState(true);
-  /** Explicit operator choice; null = use the ₱50k total-value suggestion.
-   *  Stock-only issuances always resolve to RIS and cannot be overridden. */
-  const [docTypeChoice, setDocTypeChoice] = useState<"PAR" | "ICS" | null>(null);
+  /** Explicit operator choice; null = use the suggested document (stock → RIS,
+   *  otherwise the ₱50k total-value rule). Any of RIS/PAR/ICS may be pinned. */
+  const [docTypeChoice, setDocTypeChoice] = useState<IssuanceDocType | null>(
+    null
+  );
   const [entity, setEntity] = useState("PROVINCE OF DAVAO ORIENTAL");
   const [fundCluster, setFundCluster] = useState("");
   // RIS header fields (stock issuances).
@@ -645,8 +647,8 @@ export function IssuanceEvaluateDialog({
   );
 
   const grandTotal = calcs.reduce((s, c) => s + c.lineTotal, 0);
-  // Stock-only lines always use a RIS; otherwise the grand total suggests
-  // PAR/ICS. An explicit operator choice (PAR/ICS) wins for assets only.
+  // Suggested document: stock-only lines → RIS; otherwise the ₱50k total rule.
+  // The operator may override the suggestion with any RIS/PAR/ICS.
   const headerDocType = resolveIssuanceDocType(
     calcs.map((c) => c.kind),
     grandTotal
@@ -656,8 +658,7 @@ export function IssuanceEvaluateDialog({
   const picked = calcs[0]?.picked ?? null;
   const qty = calcs[0]?.qty ?? 1;
   const total = grandTotal;
-  const docType: IssuanceDocType =
-    headerDocType === "RIS" ? "RIS" : (docTypeChoice ?? headerDocType);
+  const docType: IssuanceDocType = docTypeChoice ?? headerDocType;
   // Document numbers are system-assigned (PAR/ICS/RIS-YYYY-NNN). Suggest the
   // next one so the operator never invents a value; a typed override wins.
   useEffect(() => {
@@ -907,7 +908,7 @@ export function IssuanceEvaluateDialog({
             quantity: qty,
             lines,
             isForIssuance,
-            docType: docType === "RIS" ? undefined : (docTypeChoice ?? undefined),
+            docType,
             entity: entity.trim(),
             lgu: entity.trim(),
             fundCluster: fundCluster.trim(),
@@ -986,7 +987,7 @@ export function IssuanceEvaluateDialog({
           ? { lines: directLines }
           : { assetId, inventoryId, quantity: qty }),
         isForIssuance,
-        docType: docType === "RIS" ? undefined : (docTypeChoice ?? undefined),
+        docType,
         entity: entity.trim(),
         lgu: entity.trim(),
         fundCluster: fundCluster.trim(),
@@ -1459,8 +1460,8 @@ export function IssuanceEvaluateDialog({
               title="Which document"
               hint={
                 headerDocType === "RIS"
-                  ? "Stock items are issued on a Requisition and Issue Slip (RIS) — no PAR or ICS."
-                  : `Assets use a PAR above ₱${ISSUANCE_THRESHOLD.toLocaleString()}; an ICS at or below it. The suggestion follows the total.`
+                  ? "Stock is usually issued on a Requisition and Issue Slip (RIS). You can still choose PAR or ICS for this issuance."
+                  : `Assets use a PAR above ₱${ISSUANCE_THRESHOLD.toLocaleString()} and an ICS at or below it. You can still choose RIS if this issuance needs one.`
               }
             />
             <div className="mt-3 grid gap-4 lg:grid-cols-12">
@@ -1499,89 +1500,81 @@ export function IssuanceEvaluateDialog({
 
                 {isForIssuance ? (
                   <div className="rounded-lg border border-navy-100 p-3">
-                    <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-navy-500">
-                      Document type
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-navy-500">
+                        Document type
+                      </p>
+                      <p className="text-[11px] text-navy-500">
+                        Suggested:{" "}
+                        <strong className="text-navy-700">
+                          {headerDocType}
+                        </strong>
+                      </p>
+                    </div>
+                    <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                      {(["RIS", "ICS", "PAR"] as const).map((t) => {
+                        const active = docType === t;
+                        return (
+                          <button
+                            key={t}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setDocTypeChoice(t)}
+                            className={cn(
+                              "rounded-lg border px-3 py-2 text-left transition-colors",
+                              active
+                                ? "border-amber-400 bg-amber-50 shadow-sm ring-1 ring-amber-300/60"
+                                : "border-navy-200 bg-white hover:border-navy-300 hover:bg-navy-50/50"
+                            )}
+                          >
+                            <span className="flex items-baseline justify-between gap-2">
+                              <span className="text-xs font-bold text-navy-900">
+                                {t}
+                              </span>
+                              {active ? (
+                                <CheckCircle2
+                                  size={13}
+                                  className="text-amber-600"
+                                  aria-hidden="true"
+                                />
+                              ) : null}
+                            </span>
+                            <span className="mt-0.5 block text-[11px] leading-snug text-navy-500">
+                              {t === "RIS"
+                                ? "Requisition and Issue Slip"
+                                : t === "PAR"
+                                  ? "Property Acknowledgement Receipt"
+                                  : "Inventory Custodian Slip"}
+                            </span>
+                            <span className="mt-1 block text-[10px] leading-snug text-navy-400">
+                              {t === "RIS"
+                                ? "Stock / consumable issuance"
+                                : t === "PAR"
+                                  ? `Assets above ₱${ISSUANCE_THRESHOLD.toLocaleString()}`
+                                  : `Assets at or below ₱${ISSUANCE_THRESHOLD.toLocaleString()}`}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="mt-1.5 text-[11px] text-navy-500">
+                      {docTypeChoice ? (
+                        <>
+                          Using your choice:{" "}
+                          <strong className="text-navy-700">{docType}</strong>
+                          {" · "}
+                          <button
+                            type="button"
+                            onClick={() => setDocTypeChoice(null)}
+                            className="font-semibold underline underline-offset-2 hover:text-navy-800"
+                          >
+                            use the suggestion
+                          </button>
+                        </>
+                      ) : (
+                        "Following the suggestion — pick any of the three to override it."
+                      )}
                     </p>
-                    {headerDocType === "RIS" ? (
-                      <div className="mt-2 rounded-lg border border-amber-400 bg-amber-50 px-3 py-2.5 shadow-sm ring-1 ring-amber-300/60">
-                        <span className="flex items-baseline justify-between gap-2">
-                          <span className="text-xs font-bold text-navy-900">
-                            RIS
-                          </span>
-                          <CheckCircle2
-                            size={13}
-                            className="text-amber-600"
-                            aria-hidden="true"
-                          />
-                        </span>
-                        <span className="mt-0.5 block text-[11px] leading-snug text-navy-500">
-                          Requisition and Issue Slip
-                        </span>
-                        <p className="mt-1 text-[11px] leading-snug text-navy-600">
-                          Every line on this request is stock, so the RIS is
-                          prepared automatically. PAR and ICS are only for
-                          registered assets.
-                        </p>
-                      </div>
-                    ) : (
-                      <>
-                        <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                          {(["PAR", "ICS"] as const).map((t) => {
-                            const active = docType === t;
-                            return (
-                              <button
-                                key={t}
-                                type="button"
-                                aria-pressed={active}
-                                onClick={() => setDocTypeChoice(t)}
-                                className={cn(
-                                  "rounded-lg border px-3 py-2 text-left transition-colors",
-                                  active
-                                    ? "border-amber-400 bg-amber-50 shadow-sm ring-1 ring-amber-300/60"
-                                    : "border-navy-200 bg-white hover:border-navy-300 hover:bg-navy-50/50"
-                                )}
-                              >
-                                <span className="flex items-baseline justify-between gap-2">
-                                  <span className="text-xs font-bold text-navy-900">
-                                    {t}
-                                  </span>
-                                  {active ? (
-                                    <CheckCircle2
-                                      size={13}
-                                      className="text-amber-600"
-                                      aria-hidden="true"
-                                    />
-                                  ) : null}
-                                </span>
-                                <span className="mt-0.5 block text-[11px] leading-snug text-navy-500">
-                                  {t === "PAR"
-                                    ? "Property Acknowledgement Receipt"
-                                    : "Inventory Custodian Slip"}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                        <p className="mt-1.5 text-[11px] text-navy-500">
-                          Suggested by the total:{" "}
-                          <strong className="text-navy-700">{headerDocType}</strong>
-                          {docTypeChoice ? (
-                            <>
-                              {" · "}
-                              <button
-                                type="button"
-                                onClick={() => setDocTypeChoice(null)}
-                                className="font-semibold underline underline-offset-2 hover:text-navy-800"
-                              >
-                                use the suggestion
-                              </button>
-                            </>
-                          ) : (
-                            " (in use)"
-                          )}
-                        </p>
-                      </>
-                    )}
                   </div>
                 ) : (
                   <p className="rounded-lg border border-navy-200 bg-navy-50/50 px-3 py-2 text-[11px] leading-relaxed text-navy-600">

@@ -745,9 +745,8 @@ export interface EvaluateIssuanceInput {
   /** Step 2 — issuance check. False → stays in stock, no doc, no assignment. */
   isForIssuance: boolean
   /**
-   * Explicit accountability document chosen by the operator. When omitted the
-   * ₱50k total-value rule decides (legacy behaviour). Operators may pin PAR
-   * or ICS regardless of the computed total.
+   * Explicit document chosen by the operator (RIS, PAR or ICS). When omitted
+   * the suggestion decides: stock-only → RIS, otherwise the ₱50k value rule.
    */
   docType?: IssuanceDocType
   entity: string
@@ -1004,16 +1003,19 @@ async function evaluateAndAssign(
     return { error: 'Failed to read the selected item. Please try again.' }
   }
 
-  // Step 3 — document type. Stock-only issuances always use a RIS; asset
-  // issuances keep the ₱50k PAR/ICS rule, and an operator may pin PAR or ICS.
+  // Step 3 — document type. The suggestion follows the pool (stock → RIS) and
+  // the ₱50k rule (asset → PAR/ICS), but the operator may pin any RIS/PAR/ICS.
   const suggestedDocType = resolveIssuanceDocType(
     [assetId ? 'asset' : inventoryId ? 'stock' : null],
     total
   )
   const requestedDocType =
-    input.docType === 'PAR' || input.docType === 'ICS' ? input.docType : null
-  const docType =
-    suggestedDocType === 'RIS' ? 'RIS' : (requestedDocType ?? suggestedDocType)
+    input.docType === 'PAR' ||
+    input.docType === 'ICS' ||
+    input.docType === 'RIS'
+      ? input.docType
+      : null
+  const docType = requestedDocType ?? suggestedDocType
 
   if (!entity) return { error: 'Entity name is required.' }
   if (docType === 'RIS') {
@@ -1614,17 +1616,20 @@ async function evaluateConsolidated(
   }
   if (resolved.length === 0) return { error: 'No items to issue.' }
 
-  // ── SINGLE document per approval. Stock-only approvals always use a RIS;
-  //    otherwise the operator may pin PAR/ICS and the grand total decides. ──
+  // ── SINGLE document per approval. The suggestion follows the pool (stock →
+  //    RIS) and the grand total (asset → PAR/ICS); the operator may pin any. ──
   const grandTotal = resolved.reduce((s, l) => s + l.total, 0)
   const suggestedDocType = resolveIssuanceDocType(
     resolved.map((l) => (l.assetId ? 'asset' : l.inventoryId ? 'stock' : null)),
     grandTotal
   )
   const requestedDocType =
-    input.docType === 'PAR' || input.docType === 'ICS' ? input.docType : null
-  const docType =
-    suggestedDocType === 'RIS' ? 'RIS' : (requestedDocType ?? suggestedDocType)
+    input.docType === 'PAR' ||
+    input.docType === 'ICS' ||
+    input.docType === 'RIS'
+      ? input.docType
+      : null
+  const docType = requestedDocType ?? suggestedDocType
 
   if (!entity) return { error: 'Entity name is required.' }
   if (docType === 'RIS') {
