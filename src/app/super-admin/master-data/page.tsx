@@ -947,9 +947,9 @@ export default function SuperAdminMasterDataPage() {
                     getKey={(c) => c.id}
                     matches={matchesCatalog}
                     columns={[
+                      { header: "Title", render: (c) => c.account_title },
                       { header: "Code", render: (c) => c.account_code },
                       { header: "Asset type", render: (c) => c.asset_type },
-                      { header: "Title", render: (c) => c.account_title },
                       {
                         header: "Status",
                         render: (c) => (
@@ -963,9 +963,9 @@ export default function SuperAdminMasterDataPage() {
                         render: (c) => (
                           <div style={{ display: "flex", gap: "0.375rem", flexWrap: "nowrap", whiteSpace: "nowrap", justifyContent: "flex-end" }}>
                             <CatalogEdit id={c.id} title={c.account_title} name={c.account_name} type={c.asset_type} description={c.description} onEdited={editCatalog} />
-                            <CatalogToggle id={c.id} code={c.account_code} isActive={c.status === "active"} onStatusChange={patchCatalogStatus} />
+                            <CatalogToggle id={c.id} label={c.account_title} isActive={c.status === "active"} onStatusChange={patchCatalogStatus} />
                             <DeleteRowButton
-                              label={c.account_code}
+                              label={c.account_title}
                               onDelete={() => setCatalogDeleted(c.id, true)}
                               onOptimisticRemove={() => moveCatalog(c, false)}
                               onRollback={() => moveCatalog(c, true)}
@@ -991,7 +991,7 @@ export default function SuperAdminMasterDataPage() {
               <table className={styles.table}>
                 <thead>
                   <tr>
-                    <th>Code</th>
+                    <th>Title</th>
                     <th>Status</th>
                     <th>Actions</th>
                   </tr>
@@ -999,7 +999,10 @@ export default function SuperAdminMasterDataPage() {
                 <tbody>
                   {recentCatalog.map((c) => (
                     <tr key={c.id}>
-                      <td>{c.account_code}</td>
+                      <td className={styles.wrapCell}>
+                        <div className={styles.catalogTitle}>{c.account_title}</div>
+                        {c.account_code ? <div className={styles.catalogCode}>{c.account_code}</div> : null}
+                      </td>
                       <td>
                         <span className={styles.status} data-tone={c.status === "active" ? "ok" : "bad"}>
                           {label(c.status)}
@@ -1008,9 +1011,9 @@ export default function SuperAdminMasterDataPage() {
                       <td>
                         <div style={{ display: "flex", gap: "0.375rem", flexWrap: "nowrap", whiteSpace: "nowrap", justifyContent: "flex-end" }}>
                           <CatalogEdit id={c.id} title={c.account_title} name={c.account_name} type={c.asset_type} description={c.description} onEdited={editCatalog} />
-                          <CatalogToggle id={c.id} code={c.account_code} isActive={c.status === "active"} onStatusChange={patchCatalogStatus} />
+                          <CatalogToggle id={c.id} label={c.account_title} isActive={c.status === "active"} onStatusChange={patchCatalogStatus} />
                           <DeleteRowButton
-                            label={c.account_code}
+                            label={c.account_title}
                             onDelete={() => setCatalogDeleted(c.id, true)}
                             onOptimisticRemove={() => moveCatalog(c, false)}
                             onRollback={() => moveCatalog(c, true)}

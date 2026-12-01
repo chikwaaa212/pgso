@@ -482,12 +482,12 @@ export function AddCatalogForm({ triggerClassName, onAdd, onRollback }: Optimist
 
 export function CatalogToggle({
   id,
-  code,
+  label: catalogLabel,
   isActive,
   onStatusChange,
 }: {
   id: string;
-  code: string;
+  label: string;
   isActive: boolean;
   onStatusChange?: StatusChangeHandler;
 }) {
@@ -508,7 +508,7 @@ export function CatalogToggle({
           confirm(
             {
               title: "Deactivate asset header?",
-              description: `${code} will be hidden from pick-lists. Deactivation is blocked if it is referenced by assets or deliveries.`,
+              description: `${catalogLabel} will be hidden from pick-lists. Deactivation is blocked if it is referenced by assets or deliveries.`,
               confirmLabel: "Deactivate",
               danger: true,
             },
@@ -1227,8 +1227,8 @@ export function DeletedRecordsDialog({
       title: "Asset headers",
       rows: deleted.catalog.map((c) => ({
         id: c.id,
-        primary: c.account_code,
-        secondary: c.account_title,
+        primary: c.account_title,
+        secondary: c.account_code,
         deleted_at: c.deleted_at,
       })),
     },

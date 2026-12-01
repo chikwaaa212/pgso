@@ -153,7 +153,7 @@ export default function MasterDataLoading() {
             subtitle="The official list of items with their codes."
             actions={["Add catalog entry", "Import Excel"]}
           />
-          <TableSkeleton columns={["Code", "Status", "Actions"]} />
+          <TableSkeleton columns={["Title", "Status", "Actions"]} />
         </Card>
       </div>
     </section>

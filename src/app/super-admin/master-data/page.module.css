@@ -107,6 +107,20 @@
   background: var(--color-navy-50, #f8fafc);
 }
 
+/* Asset headers lead with the readable title; the account code sits beneath
+   it as a quiet reference. */
+.catalogTitle {
+  font-weight: 600;
+  color: var(--color-navy-900);
+  white-space: normal;
+}
+
+.catalogCode {
+  margin-top: 0.125rem;
+  font-size: 0.75rem;
+  color: var(--color-navy-500);
+}
+
 .status {
   display: inline-block;
   padding: 0.125rem 0.5rem;
