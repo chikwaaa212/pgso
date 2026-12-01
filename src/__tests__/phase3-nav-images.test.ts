@@ -56,11 +56,8 @@ describe("nav prefetch map: first-page keys match their target pages", () => {
 describe("navbars spread intent props on every nav link", () => {
   for (const [nav, n] of [
     ["../components/personnel/PersonnelNavbar.tsx", 2],
-    ["../components/personnel/PersonnelSidebar.tsx", 2],
     ["../components/super-admin/SuperAdminNavbar.tsx", 2],
-    ["../components/super-admin/SuperAdminSidebar.tsx", 2],
     ["../components/employee/EmployeeNavbar.tsx", 2],
-    ["../components/employee/EmployeeSidebar.tsx", 2],
   ] as const) {
     it(`${nav}: all nav Links carry hover/focus prefetch`, () => {
       const body = src(nav);
@@ -68,6 +65,25 @@ describe("navbars spread intent props on every nav link", () => {
       const dashboard = (body.match(/\{\.\.\.navPrefetchProps\(dashboard\.href\)\}/g) ?? []).length;
       const links = (body.match(/\{\.\.\.navPrefetchProps\(link\.href\)\}/g) ?? []).length;
       assert.strictEqual(dashboard + links, n, `expected ${n} wired Links`);
+    });
+  }
+
+  // The three desktop sidebars delegate to the shared rail, so the prefetch
+  // wiring lives in one place and every portal inherits it.
+  it("../components/nav/PortalSidebarNav.tsx: dashboard + group links prefetch", () => {
+    const body = src("../components/nav/PortalSidebarNav.tsx");
+    assert.match(body, /navPrefetchProps/);
+    const dashboard = (body.match(/\{\.\.\.navPrefetchProps\(dashboard\.href\)\}/g) ?? []).length;
+    const links = (body.match(/\{\.\.\.navPrefetchProps\(link\.href\)\}/g) ?? []).length;
+    assert.strictEqual(dashboard + links, 2, "expected dashboard + link wiring");
+  });
+  for (const nav of [
+    "../components/personnel/PersonnelSidebar.tsx",
+    "../components/super-admin/SuperAdminSidebar.tsx",
+    "../components/employee/EmployeeSidebar.tsx",
+  ]) {
+    it(`${nav}: delegates to the shared portal rail`, () => {
+      assert.match(src(nav), /<PortalSidebarNav\b/);
     });
   }
 });
@@ -95,17 +111,19 @@ describe("list + QR images: lazy, async decode, sized QRs", () => {
   it("generated QR sizes are explicit (no layout shift)", () => {
     // Issues QRs are generated at 120px (see getPublicIssuesPage window).
     assert.match(src("../app/personnel/issues/issues-table.tsx"), /width=\{120\}[\s\S]*height=\{120\}/);
-    // Registry QRs are generated at the 96px default.
-    for (const f of [
-      "../app/personnel/assets/[id]/AssetDetailEditor.tsx",
-      "../app/personnel/assets/stock/[id]/StockDetailEditor.tsx",
-    ]) {
-      assert.match(src(f), /width=\{96\}[\s\S]*height=\{96\}/);
-    }
-    // Per-piece tag thumbnails render at a fixed 72px.
+    // Registry detail QRs are rendered at 120px; stock detail at 96px.
+    assert.match(
+      src("../app/personnel/assets/[id]/AssetDetailEditor.tsx"),
+      /width=\{120\}[\s\S]*height=\{120\}/
+    );
+    assert.match(
+      src("../app/personnel/assets/stock/[id]/StockDetailEditor.tsx"),
+      /width=\{96\}[\s\S]*height=\{96\}/
+    );
+    // Asset unit QR thumbnails render at a fixed 120px.
     assert.match(
       src("../components/personnel/AssetUnitsList.tsx"),
-      /width=\{72\}[\s\S]*height=\{72\}/
+      /width=\{120\}[\s\S]*height=\{120\}/
     );
   });
 });

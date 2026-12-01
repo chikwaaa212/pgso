@@ -22,8 +22,8 @@ async function main() {
   // ── 1. Resolve keep IDs (canonical admin + personnel) ──
   const allProfiles = await prisma.profile.findMany()
   console.log(`profiles before: ${allProfiles.length}`)
-  let admin = allProfiles.find((p) => p.role === 'super_admin')
-  let personnel = allProfiles.find((p) => p.role === 'pgso_personnel' && p.full_name === 'Personnel User')
+  const admin = allProfiles.find((p) => p.role === 'super_admin')
+  const personnel = allProfiles.find((p) => p.role === 'pgso_personnel' && p.full_name === 'Personnel User')
     ?? allProfiles.find((p) => p.role === 'pgso_personnel')
   if (!admin) throw new Error('No super_admin profile found — aborting to avoid deleting everything')
   if (!personnel) throw new Error('No pgso_personnel profile found — aborting')

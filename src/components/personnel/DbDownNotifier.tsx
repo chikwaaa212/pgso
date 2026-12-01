@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { checkDatabaseStatus } from "@/app/personnel/system/actions";
 
@@ -25,7 +25,7 @@ export function DbDownNotifier() {
   const downRef = useRef(false);
   const checkingRef = useRef(false);
 
-  const showDownBanner = useCallback(() => {
+  const showDownBanner = () => {
     downRef.current = true;
     toast.error("Can't reach the database", {
       id: DB_DOWN_TOAST_ID,
@@ -40,9 +40,9 @@ export function DbDownNotifier() {
         },
       },
     });
-  }, []);
+  };
 
-  const clearDownBanner = useCallback((recovered: boolean) => {
+  const clearDownBanner = (recovered: boolean) => {
     if (!downRef.current) return;
     downRef.current = false;
     toast.dismiss(DB_DOWN_TOAST_ID);
@@ -53,9 +53,9 @@ export function DbDownNotifier() {
         description: "Your data will refresh automatically.",
       });
     }
-  }, []);
+  };
 
-  const checkNow = useCallback(async () => {
+  const checkNow = async () => {
     if (checkingRef.current) return;
     checkingRef.current = true;
     try {
@@ -72,7 +72,7 @@ export function DbDownNotifier() {
     } finally {
       checkingRef.current = false;
     }
-  }, [clearDownBanner, showDownBanner]);
+  };
 
   useEffect(() => {
     let interval: ReturnType<typeof setInterval> | undefined;

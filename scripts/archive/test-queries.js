@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-require-imports -- archived CommonJS diagnostic script */
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 

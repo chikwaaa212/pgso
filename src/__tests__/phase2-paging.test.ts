@@ -134,7 +134,6 @@ describe("users + logs Page readers", () => {
 describe("converted pages fetch windows, not snapshots", () => {
   for (const [file, fetcher] of [
     ["../app/super-admin/users/page.tsx", "getUsersPage"],
-    ["../app/super-admin/logs/page.tsx", "getLogsPage"],
     ["../app/super-admin/stocks/page.tsx", "getInventoryPage"],
     ["../app/super-admin/issues/page.tsx", "getPublicIssuesPage"],
   ] as const) {
@@ -146,6 +145,13 @@ describe("converted pages fetch windows, not snapshots", () => {
       assert.ok(!/take:\s*(300|500)/.test(body), "no bulk take on the page");
     });
   }
+  it("super-admin logs table: server window + server total + pager", () => {
+    const body = src("../app/super-admin/logs/logs-table.tsx");
+    assert.ok(body.includes("getLogsPage"), "must fetch via getLogsPage");
+    assert.match(body, /const total = data\?\.total \?\? 0/);
+    assert.match(body, /TablePager/);
+    assert.ok(!/take:\s*(300|500)/.test(body), "no bulk take on the page");
+  });
   it("super-admin deliveries/inspections/requests/repairs reuse the personnel pages", () => {
     assert.match(
       src("../app/super-admin/deliveries/page.tsx"),

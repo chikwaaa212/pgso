@@ -180,12 +180,19 @@ describe("personnel request dialog: dropdown-only picker", () => {
   });
 });
 
-describe("employee request form search wiring", () => {
+describe("employee request form options wiring", () => {
+  const page = src("../app/employee/requests/page.tsx");
   const form = src("../app/employee/requests/request-form.tsx");
-  it("has a debounced server search for items", () => {
-    assert.match(form, /aria-label="Search items"/);
-    assert.match(form, /useDebouncedValue\(itemQuery,\s*300\)/);
-    assert.match(form, /getMyRequestOptions\(\{\s*q/);
-    assert.match(form, /Searching…/);
+  it("loads the full option list once (dropdown-only picker)", () => {
+    assert.match(page, /getMyRequestOptions\(\)/);
+    assert.ok(!page.includes("useDebouncedValue"), "no debounced server search");
+  });
+  it("passes the pick-lists into the form", () => {
+    assert.match(page, /assets=\{options\.assets\}/);
+    assert.match(page, /personnel=\{options\.personnel\}/);
+    assert.match(page, /employees=\{options\.employees/);
+  });
+  it("form has no item search input", () => {
+    assert.ok(!form.includes('aria-label="Search items"'));
   });
 });

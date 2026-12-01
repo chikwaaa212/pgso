@@ -10,7 +10,7 @@ async function main() {
 
   // Identities for each user
   for (const u of users) {
-    const idents = await prisma.$queryRaw<{ id: string; user_id: string; provider_id: string; provider: string; identity_data: any }[]>`
+    const idents = await prisma.$queryRaw<{ id: string; user_id: string; provider_id: string; provider: string; identity_data: unknown }[]>`
       SELECT id, user_id, provider_id, provider, identity_data FROM auth.identities WHERE user_id = ${u.id}::uuid
     `
     console.log(`Identities for user ${u.id}:`, JSON.stringify(idents, null, 2))

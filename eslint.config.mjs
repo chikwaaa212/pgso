@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Throwaway diagnostic/temp scripts are not app code.
+    "**/*.tmp.*",
   ]),
 ]);
 

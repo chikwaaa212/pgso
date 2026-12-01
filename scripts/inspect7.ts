@@ -2,7 +2,7 @@ import { PrismaClient } from '@prisma/client'
 const prisma = new PrismaClient()
 
 async function main() {
-  const settings = await prisma.$queryRaw<{ key: string; value: any }[]>`
+  const settings = await prisma.$queryRaw<{ key: string; value: unknown }[]>`
     SELECT key, value FROM auth.settings LIMIT 50
   `.catch(() => [])
   console.log('Auth settings:', JSON.stringify(settings, null, 2))
@@ -12,7 +12,7 @@ async function main() {
   `.catch(() => [])
   console.log('Auth triggers:', JSON.stringify(triggers, null, 2))
 
-  const [user] = await prisma.$queryRaw<{ id: string; raw_app_meta_data: any; raw_user_meta_data: any; confirmation_token: string; recovery_token: string }[]>`
+  const [user] = await prisma.$queryRaw<{ id: string; raw_app_meta_data: unknown; raw_user_meta_data: unknown; confirmation_token: string; recovery_token: string }[]>`
     SELECT id, raw_app_meta_data, raw_user_meta_data, confirmation_token, recovery_token FROM auth.users WHERE email = 'pgso.personnel@gmail.com'
   `
   console.log('User meta:', JSON.stringify(user, null, 2))
