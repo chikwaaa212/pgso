@@ -1789,26 +1789,28 @@ export function IssuanceEvaluateDialog({
                     {docType} sheet details
                   </p>
                 </div>
-                {docType !== "ICS" ? (
-                  <Field
-                    label="Purpose / note"
-                    className="md:col-span-6 xl:col-span-12"
-                    hint={
-                      docType === "RIS"
-                        ? "Prints on the RIS Purpose line, e.g. for office use."
+                <Field
+                  label="Purpose / note"
+                  className="md:col-span-6 xl:col-span-12"
+                  hint={
+                    docType === "RIS"
+                      ? "Prints on the RIS Purpose line, e.g. for office use."
+                      : docType === "ICS"
+                        ? 'Prints on the ICS note line. Transfers start with "For transfer to …" — edit it as needed.'
                         : 'Prints on the "note:" line of the PAR, e.g. "FOR THE USE OF CAPITOL WHITE BUILDING".'
+                  }
+                >
+                  <Input
+                    className="w-full"
+                    value={purpose}
+                    onChange={(e) => setPurpose(e.target.value)}
+                    placeholder={
+                      docType === "RIS"
+                        ? "Purpose of this requisition"
+                        : "FOR THE USE OF …"
                     }
-                  >
-                    <Input
-                      className="w-full"
-                      value={purpose}
-                      onChange={(e) => setPurpose(e.target.value)}
-                      placeholder={
-                        docType === "RIS" ? "Purpose of this requisition" : "FOR THE USE OF …"
-                      }
-                    />
-                  </Field>
-                ) : null}
+                  />
+                </Field>
                 {docType !== "RIS" ? (
                   <>
                     <Field label="Supplier" className="md:col-span-6 xl:col-span-8">
