@@ -17,6 +17,29 @@ function safeNext(value: string | null): string {
   return '/'
 }
 
+/**
+ * Absolute origin to redirect back to.
+ *
+ * `new URL(request.url).origin` is the *internal* address the Next server is
+ * bound to (behind Render that is `http://localhost:10000`), not the public
+ * host the browser used. Prefer the configured public app URL, then the
+ * proxy's forwarded headers, and only fall back to the request URL.
+ */
+function resolveOrigin(request: Request): string {
+  const configured = (process.env.NEXT_PUBLIC_APP_URL ?? '').trim().replace(/\/+$/, '')
+  if (configured) {
+    try {
+      return new URL(configured).origin
+    } catch {
+      // fall through to headers
+    }
+  }
+  const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host')
+  const proto = request.headers.get('x-forwarded-proto') ?? 'https'
+  if (host) return `${proto}://${host}`
+  return new URL(request.url).origin
+}
+
 function parseRole(value: string | null | undefined): 'employee' | 'pgso_personnel' {
   return value === 'pgso_personnel' ? 'pgso_personnel' : 'employee'
 }
@@ -40,6 +63,7 @@ async function auditBestEffort(entry: {
 
 export async function GET(request: Request) {
   const requestUrl = new URL(request.url)
+  const origin = resolveOrigin(request)
   const code = requestUrl.searchParams.get('code')
   const next = safeNext(requestUrl.searchParams.get('next'))
 
@@ -100,7 +124,7 @@ export async function GET(request: Request) {
               })
             )
             await Promise.allSettled(pendingAudits)
-            return NextResponse.redirect(`${requestUrl.origin}/login?notice=no-account`)
+            return NextResponse.redirect(`${origin}/login?notice=no-account`)
           }
           profile = await prisma.profile
             .create({
@@ -128,15 +152,15 @@ export async function GET(request: Request) {
         // inactive is blocked (mirrors login + middleware).
         if (!profile) {
           await supabase.auth.signOut()
-          return NextResponse.redirect(`${requestUrl.origin}/login?notice=oauth-error`)
+          return NextResponse.redirect(`${origin}/login?notice=oauth-error`)
         }
         if (profile.status === 'inactive') {
           await supabase.auth.signOut()
-          return NextResponse.redirect(`${requestUrl.origin}/login?notice=inactive`)
+          return NextResponse.redirect(`${origin}/login?notice=inactive`)
         }
         if (profile.status === 'pending') {
           await supabase.auth.signOut()
-          return NextResponse.redirect(`${requestUrl.origin}/login?notice=pending`)
+          return NextResponse.redirect(`${origin}/login?notice=pending`)
         }
 
         pendingAudits.push(
@@ -157,14 +181,14 @@ export async function GET(request: Request) {
             employee: 'employee',
           }
           if (profile.role !== map[m[1]]) {
-            return NextResponse.redirect(`${requestUrl.origin}${fallback}`)
+            return NextResponse.redirect(`${origin}${fallback}`)
           }
-          return NextResponse.redirect(`${requestUrl.origin}${next}`)
+          return NextResponse.redirect(`${origin}${next}`)
         }
-        return NextResponse.redirect(`${requestUrl.origin}${fallback}`)
+        return NextResponse.redirect(`${origin}${fallback}`)
       }
     }
   }
 
-  return NextResponse.redirect(`${requestUrl.origin}${next}`)
+  return NextResponse.redirect(`${origin}${next}`)
 }
