@@ -188,25 +188,44 @@
   height: 1rem;
   border: 1px solid var(--color-navy-400);
   border-radius: 0.125rem;
-  color: var(--color-navy-900);
+  background-color: var(--color-white);
+  color: transparent;
   font-size: 0.625rem;
-  opacity: 0;
-  transition: opacity 150ms ease;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
 }
 
 .checkboxContainer:hover .checkmark {
   border-color: var(--color-yellow-500);
 }
 
+.checkbox:focus-visible + .checkmark {
+  outline: 2px solid var(--color-yellow-500);
+  outline-offset: 2px;
+}
+
 .checkbox:checked + .checkmark {
-  opacity: 1;
   background-color: var(--color-yellow-500);
   border-color: var(--color-yellow-500);
   color: var(--color-navy-900);
 }
 
 .rememberLabel {
-  margin-left: 1.5rem;
+  margin-left: 0;
+}
+
+.forgotLink {
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--color-navy-900);
+  text-decoration: none;
+}
+
+.forgotLink:hover {
+  color: var(--color-yellow-600);
+  text-decoration: underline;
 }
 
 .submitButton {

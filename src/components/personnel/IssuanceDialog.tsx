@@ -195,6 +195,9 @@ function digitsOnly(value: string): string {
   return value.replace(/[^\d]/g, "");
 }
 
+/** Sentinel value for the "type a name" option in employee pickers. */
+const MANUAL_EMPLOYEE = "__manual_employee";
+
 /** Clamp a typed quantity into [1, max]; empty stays empty while typing. */
 function clampQuantity(value: string, max: number): string {
   const digits = digitsOnly(value);
@@ -351,6 +354,9 @@ export function IssuanceEvaluateDialog({
   // Fresh mount per opening (parents render conditionally with a key), so
   // prop-derived initializers below run with the correct request/preset.
   const [employeeId, setEmployeeId] = useState(request?.employee_id ?? "");
+  /** Direct assignments may target an employee with no account yet. */
+  const [manualRecipient, setManualRecipient] = useState(false);
+  const [manualRecipientName, setManualRecipientName] = useState("");
   /**
    * A request is either entirely asset or entirely stock. When every stored
    * line agrees, lock the picker to that kind so evaluation cannot turn a
@@ -491,6 +497,14 @@ export function IssuanceEvaluateDialog({
   const displayedToPosition = positionDirty ? toPosition : postingGuess;
 
   function selectEmployee(id: string) {
+    if (id === MANUAL_EMPLOYEE) {
+      setManualRecipient(true);
+      setEmployeeId("");
+      setPositionDirty(false);
+      setToPosition("");
+      return;
+    }
+    setManualRecipient(false);
     const selected = employees.find((e) => e.id === id) ?? null;
     const guess = [selected?.position, selected?.office]
       .map((s) => (s ?? "").trim())
@@ -506,6 +520,7 @@ export function IssuanceEvaluateDialog({
   // receiver the operator already changed.
   useEffect(() => {
     if (!open || !transferPrefill?.name || employees.length === 0) return;
+    if (manualRecipient) return;
     const wanted = transferPrefill.name.trim().toLowerCase();
     const match = employees.find(
       (e) => e.full_name.trim().toLowerCase() === wanted
@@ -516,7 +531,7 @@ export function IssuanceEvaluateDialog({
       cur && cur !== request?.employee_id ? cur : match.id
     );
     /* eslint-enable react-hooks/set-state-in-effect */
-  }, [open, employees, transferPrefill?.name, request?.employee_id]);
+  }, [open, employees, transferPrefill?.name, request?.employee_id, manualRecipient]);
 
   function updateRow(key: number, patch: Partial<EvalRow>) {
     setRows((prev) =>
@@ -676,10 +691,11 @@ export function IssuanceEvaluateDialog({
   /** True once at least one line has a selected item (drives live totals). */
   const hasPickedItems = calcs.some((c) => c.picked !== null);
 
-  const employeeName =
-    employees.find((e) => e.id === employeeId)?.full_name ??
-    request?.employee_name ??
-    "";
+  const employeeName = manualRecipient
+    ? manualRecipientName.trim()
+    : employees.find((e) => e.id === employeeId)?.full_name ??
+      request?.employee_name ??
+      "";
 
   // Transfer requests move an item from the requester to a different person:
   // the dialog shows both ends side by side so personnel can verify the move.
@@ -720,8 +736,11 @@ export function IssuanceEvaluateDialog({
   const requesterInitials = initialsOf(requesterDisplayName);
   const recipientInitials = initialsOf(transferToDisplayName);
 
+  const hasRecipient =
+    employeeId !== "" || (manualRecipient && manualRecipientName.trim() !== "");
+
   const canSubmit =
-    employeeId !== "" &&
+    hasRecipient &&
     (isForIssuance
       ? entity.trim() !== "" &&
         (docType !== "RIS" ||
@@ -733,8 +752,8 @@ export function IssuanceEvaluateDialog({
       : mode === "direct" || remarks.trim() !== "");
 
   // Footer summary — tells the operator exactly what the next click does.
-  const footerHint = !employeeId
-    ? "Select the receiving employee to continue."
+  const footerHint = !hasRecipient
+    ? "Select the receiving employee (or type a name) to continue."
     : !calcs.some((c) => c.picked)
       ? "Select an asset or stock lot to issue."
       : !rowsValid
@@ -763,7 +782,7 @@ export function IssuanceEvaluateDialog({
 
   const stepReady =
     currentStep === 1
-      ? employeeId !== "" &&
+      ? hasRecipient &&
         (!isTransferRequest || transferToMatchesProfile)
       : currentStep === 2
         ? rowsValid
@@ -783,7 +802,7 @@ export function IssuanceEvaluateDialog({
         ? !transferToMatchesProfile
           ? "The transfer recipient has no employee account — reject the request or refile it with a registered recipient."
           : `${requesterDisplayName} → ${transferToDisplayName} — continue to pick what is issued.`
-        : employeeId !== ""
+        : hasRecipient
           ? `${employeeName} receives the item — continue to pick what is issued.`
           : "Select who receives the item to continue."
       : currentStep === 2
@@ -905,6 +924,7 @@ export function IssuanceEvaluateDialog({
           request.id,
           {
             employeeId,
+            employeeName: employeeName.trim() || undefined,
             quantity: qty,
             lines,
             isForIssuance,
@@ -983,6 +1003,7 @@ export function IssuanceEvaluateDialog({
             : [undefined, undefined];
       const input = {
         employeeId,
+        employeeName: employeeName.trim() || undefined,
         ...(multi
           ? { lines: directLines }
           : { assetId, inventoryId, quantity: qty }),
@@ -1312,7 +1333,10 @@ export function IssuanceEvaluateDialog({
                     required
                     className="md:col-span-3 xl:col-span-4"
                   >
-                    <Select value={employeeId} onValueChange={selectEmployee}>
+                    <Select
+                      value={manualRecipient ? MANUAL_EMPLOYEE : employeeId || undefined}
+                      onValueChange={selectEmployee}
+                    >
                       <SelectTrigger className="w-full">
                         <SelectValue placeholder="Select employee" />
                       </SelectTrigger>
@@ -1322,8 +1346,20 @@ export function IssuanceEvaluateDialog({
                             {e.full_name}
                           </SelectItem>
                         ))}
+                        <SelectItem value={MANUAL_EMPLOYEE}>
+                          Type a name (no account yet)…
+                        </SelectItem>
                       </SelectContent>
                     </Select>
+                    {manualRecipient ? (
+                      <Input
+                        value={manualRecipientName}
+                        onChange={(e) => setManualRecipientName(e.target.value)}
+                        placeholder="e.g. Juan Dela Cruz"
+                        aria-label="Receiving employee name"
+                        className="mt-2"
+                      />
+                    ) : null}
                   </Field>
                   {/* Offset by the label row (12px text + 6px gap) so the note
                       lines up with the select box, not the field label. */}

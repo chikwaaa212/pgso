@@ -1089,11 +1089,8 @@ export async function saveAir(
     return { error: 'You must be signed in to generate an AIR.' }
   }
 
-  // Super admins have read-only oversight of inspections.
-  if (inspectionScope.isSuperAdmin) {
-    return { error: 'Super admins have read-only access to inspections.' }
-  }
-
+  // Super admins may generate the IAR only for the deliveries they logged and
+  // inspected themselves; the ownership check below enforces that.
   try {
     const delivery = await prisma.delivery.findUnique({
       where: { id: deliveryId },

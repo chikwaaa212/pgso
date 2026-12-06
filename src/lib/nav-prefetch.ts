@@ -10,8 +10,6 @@
  * Warming a stale key is a harmless no-op (never throws, never busts).
  */
 
-import { PAGE_SIZE } from '@/lib/constants'
-import { FIXED_PAGE_SIZE } from '@/components/personnel/TablePager'
 import { buildQueryKey } from '@/lib/query-keys'
 import { prefetchQuery } from '@/lib/query-client'
 import { getDashboardSnapshot } from '@/app/personnel/dashboard/actions'
@@ -24,7 +22,6 @@ import {
 import {
   getMyAssets,
   getMyAssetRequests,
-  getMyRequestOptions,
   getMyRequests,
 } from '@/app/employee/actions'
 
@@ -39,48 +36,40 @@ const MAP: Record<string, NavPrefetchEntry[]> = {
   '/personnel/dashboard': [
     { key: buildQueryKey({ module: 'personnel', resource: 'dashboard' }), run: () => getDashboardSnapshot(), staleTime: 60_000 },
   ],
-  // personnel/assets/page.tsx: buildQueryKey({ module: 'personnel', resource: 'assets', page, pageSize, filters }) — defaults below match page 1
+  // personnel/assets/page.tsx: it loads the merged first window once
+  // (pageSize 1000, filters `{ origin: 'all' }`) and filters locally.
   '/personnel/assets': [
     {
       key: buildQueryKey({
         module: 'personnel',
         resource: 'assets',
         page: 1,
-        pageSize: PAGE_SIZE,
-        filters: { q: '', status: 'all', source: 'all', condition: 'all', unit: 'all', category: 'all' },
+        pageSize: 1000,
+        filters: { origin: 'all' },
       }),
       run: () =>
         getUnifiedAssetsPage({
           page: 1,
-          q: '',
-          status: 'all',
-          source: 'all',
-          condition: 'all',
-          unit: 'all',
-          category: 'all',
+          pageSize: 1000,
+          source: 'asset',
+          origin: 'all',
+          slim: true,
         }),
       staleTime: 60_000,
     },
   ],
-  // personnel/requests/page.tsx: buildQueryKey({ module: 'personnel', resource: 'requests', ... }) — defaults below match page 1
+  // personnel/requests/page.tsx: it loads the queue window once (pageSize
+  // 100, empty filters) and filters/pages locally.
   '/personnel/requests': [
     {
       key: buildQueryKey({
         module: 'personnel',
         resource: 'requests',
         page: 1,
-        pageSize: FIXED_PAGE_SIZE,
-        filters: { q: '', status: 'all', type: 'all' },
+        pageSize: 100,
+        filters: {},
       }),
-      run: () =>
-        getRequestsPage({
-          forRecipient: true,
-          page: 1,
-          pageSize: FIXED_PAGE_SIZE,
-          q: '',
-          status: 'all',
-          type: 'all',
-        }),
+      run: () => getRequestsPage({ forRecipient: true, page: 1, pageSize: 100 }),
       staleTime: 30_000,
     },
   ],
@@ -126,20 +115,19 @@ const MAP: Record<string, NavPrefetchEntry[]> = {
     {
       key: buildQueryKey({ module: 'employee', resource: 'assets' }),
       run: () =>
-        Promise.all([getMyAssets(), getMyAssetRequests()]).then(
+        Promise.all([getMyAssets({ includeQr: false }), getMyAssetRequests()]).then(
           ([assets, requests]) => ({ assets, requests })
         ),
       staleTime: 30_000,
     },
   ],
-  // employee/requests/page.tsx: buildQueryKey({ module: 'employee', resource: 'requests' }) + {requests,options}
+  // employee/requests/page.tsx: the list and the form-option catalog are now
+  // separate keys, and options load only when the dialog opens — so the
+  // hover prefetch warms just the list.
   '/employee/requests': [
     {
       key: buildQueryKey({ module: 'employee', resource: 'requests' }),
-      run: () =>
-        Promise.all([getMyRequests(), getMyRequestOptions()]).then(
-          ([requests, options]) => ({ requests, options })
-        ),
+      run: () => getMyRequests(),
       staleTime: 30_000,
     },
   ],

@@ -34,6 +34,42 @@ model Profile {
   @@map("profiles")
 }
 
+/// Email + password self-registration OTP, emailed through Gmail.
+/// One active code per address; consumed on successful verification.
+model SignupVerification {
+  id          String    @id @default(uuid()) @db.Uuid
+  email       String    @unique @db.VarChar(255)
+  user_id     String    @db.Uuid
+  code_hash   String    @db.VarChar(128)
+  attempts    Int       @default(0)
+  sent_at     DateTime  @default(now()) @db.Timestamptz
+  expires_at  DateTime  @db.Timestamptz
+  consumed_at DateTime? @db.Timestamptz
+  created_at  DateTime  @default(now()) @db.Timestamptz
+
+  @@index([expires_at])
+  @@map("signup_verifications")
+}
+
+/// Password reset OTP + short-lived reset token, emailed through Gmail.
+model PasswordResetVerification {
+  id                     String    @id @default(uuid()) @db.Uuid
+  email                  String    @unique @db.VarChar(255)
+  user_id                String    @db.Uuid
+  code_hash              String    @db.VarChar(128)
+  attempts               Int       @default(0)
+  sent_at                DateTime  @default(now()) @db.Timestamptz
+  expires_at             DateTime  @db.Timestamptz
+  reset_token_hash       String?   @db.VarChar(128)
+  reset_token_expires_at DateTime? @db.Timestamptz
+  verified_at            DateTime? @db.Timestamptz
+  consumed_at            DateTime? @db.Timestamptz
+  created_at             DateTime  @default(now()) @db.Timestamptz
+
+  @@index([expires_at])
+  @@map("password_reset_verifications")
+}
+
 model Asset {
   id                       String    @id @default(uuid()) @db.Uuid
   property_number          String?   @unique @db.VarChar

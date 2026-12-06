@@ -191,13 +191,18 @@ describe("converted pages fetch windows, not snapshots", () => {
       src("../app/personnel/deliveries/actions.ts"),
       /exists\.received_by !== user\.id/
     );
-    // Editing a logged delivery and generating/attaching IAR stay
-    // admin-restricted.
+    // Editing a logged delivery and attaching an IAR stay admin-restricted,
+    // but admins may generate the IAR for records they logged and inspected —
+    // the ownership check inside saveAir guards it.
     assert.match(
       src("../app/personnel/deliveries/actions.ts"),
       /scope\.isSuperAdmin[\s\S]{0,120}read-only access to deliveries/
     );
     assert.match(
+      src("../app/personnel/inspections/actions.ts"),
+      /delivery\.received_by === user\.id[\s\S]{0,200}manage your own deliveries/
+    );
+    assert.doesNotMatch(
       src("../app/personnel/inspections/actions.ts"),
       /inspectionScope\.isSuperAdmin[\s\S]{0,120}read-only access to inspections/
     );

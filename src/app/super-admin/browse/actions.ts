@@ -31,7 +31,9 @@ import {
   getIssuances,
   getIssuance,
   getIssuancesPage,
+  getRelatedIssuances,
   type IssuanceDetail,
+  type RelatedIssuanceRow,
 } from '@/app/personnel/issuances/actions'
 import { getCompletedRequestIssues, getPublicIssues, type PublicIssueLine } from '@/app/personnel/issues/actions'
 import { getRequests, type RequestRow } from '@/app/personnel/requests/actions'
@@ -310,6 +312,19 @@ export async function browseIssuance(id: string): Promise<IssuanceDetail | null>
     return await getIssuance(id)
   } catch {
     return null
+  }
+}
+
+/** Bounded "related documents" reader for the oversight issuance page. */
+export async function browseRelatedIssuances(
+  id: string,
+  limit = 10
+): Promise<RelatedIssuanceRow[]> {
+  if (!(await allowed())) return []
+  try {
+    return await getRelatedIssuances(id, limit)
+  } catch {
+    return []
   }
 }
 

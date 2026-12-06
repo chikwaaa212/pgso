@@ -201,6 +201,7 @@ export function NewRequestDialog({
   assets,
   personnel,
   employees,
+  optionsLoading = false,
   onFiled,
   onOptimisticFile,
   onOptimisticRollback,
@@ -211,6 +212,8 @@ export function NewRequestDialog({
   personnel: MyRequestOptions["personnel"];
   /** Active employee accounts; when empty the transfer target is free text. */
   employees: MyRequestOptions["employees"];
+  /** True while the picker catalog is still being fetched on first open. */
+  optionsLoading?: boolean;
   /** Silent revalidation of the cached snapshot after a successful filing. */
   onFiled?: () => void;
   /** Optimistic paint: called with a temp row before the server round-trip. */
@@ -534,6 +537,11 @@ export function NewRequestDialog({
                         {p.label}
                       </SelectItem>
                     ))}
+                    {personnel.length === 0 && optionsLoading ? (
+                      <p className="px-2 py-3 text-xs text-navy-500">
+                        Loading personnel…
+                      </p>
+                    ) : null}
                   </SelectContent>
                 </Select>
               </div>
@@ -722,8 +730,9 @@ export function NewRequestDialog({
                           ))}
                           {optionsForLine(line).length === 0 ? (
                             <p className="px-2 py-3 text-xs text-navy-500">
-                              No {line.kind === "stock" ? "stock items" : "assets"}{" "}
-                              available.
+                              {optionsLoading
+                                ? "Loading items…"
+                                : `No ${line.kind === "stock" ? "stock items" : "assets"} available.`}
                             </p>
                           ) : null}
                         </SelectContent>

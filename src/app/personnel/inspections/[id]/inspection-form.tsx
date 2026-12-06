@@ -1222,6 +1222,7 @@ const deliveryRef = delivery.id.slice(0, 8).toUpperCase();
           deliveryId={delivery.id}
           deliveryRef={deliveryRef}
           hasSavedInspection
+          mine
           open
           defaults={{
             entity: "PROVINCE OF DAVAO ORIENTAL",

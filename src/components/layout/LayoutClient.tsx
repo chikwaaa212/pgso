@@ -30,7 +30,13 @@ export function LayoutClient({ children }: { children: React.ReactNode }) {
   const isPersonnel = pathname.startsWith("/personnel");
   const isSuperAdmin = pathname.startsWith("/super-admin");
   const isEmployee = pathname.startsWith("/employee");
-  const isAuth = pathname === "/login" || pathname.startsWith("/login/") || pathname === "/signup" || pathname.startsWith("/signup/");
+  const isAuth =
+    pathname === "/login" ||
+    pathname.startsWith("/login/") ||
+    pathname === "/signup" ||
+    pathname.startsWith("/signup/") ||
+    pathname === "/forgot-password" ||
+    pathname.startsWith("/forgot-password/");
   // Info docs open in a new tab as standalone reading pages — no navbar.
   const isInfo = pathname === "/info" || pathname.startsWith("/info/");
   const isBare = isLanding || isReceiptPath(pathname);

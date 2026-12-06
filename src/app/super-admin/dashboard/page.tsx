@@ -81,16 +81,40 @@ function AnalyticsFallback() {
   )
 }
 
+async function RecommendationStatCard() {
+  const count = await getRecommendationCount('super-admin')
+  return (
+    <Card className={`${styles.statCard} p-4`}>
+      <span className={styles.statLabel}>Recommendations</span>
+      <span className={styles.statValue}>{count.toLocaleString()}</span>
+      <div className={styles.statFooter}>
+        <span className={styles.statDelta}>
+          {count === 0 ? 'no action flagged' : 'replenishment, disposal, idle'}
+        </span>
+        <Link
+          href="/super-admin/recommendations"
+          className={styles.statButton}
+          aria-label="Open Recommendations"
+        >
+          Open
+        </Link>
+      </div>
+    </Card>
+  )
+}
+
 export default async function SuperAdminDashboard() {
   // Critical data only — monthly trend + analytics stream via Suspense so
-  // stat cards paint without waiting for the heavier aggregates. Session
-  // reuses the memoized layout guard (no extra Auth round-trip).
-  const session = await getSuperAdminSession()
+  // stat cards paint without waiting for the heavier aggregates. The
+  // recommendation scan gets its own card behind Suspense: it walks the asset
+  // / inventory / issuance history, so the rest of the grid must not wait on it.
+  const [session, overview] = await Promise.all([
+    getSuperAdminSession(),
+    getSuperAdminOverview(),
+  ])
   const userEmail = session?.email ?? null
   const displayName =
     session?.profile.full_name?.trim() || userEmail || 'Administrator'
-  const overview = await getSuperAdminOverview()
-  const recommendationCount = await getRecommendationCount('super-admin')
   const { ops } = overview
   const activeRepairs = ops.pendingRepairs + ops.inProgressRepairs
   const lowTotal = ops.lowStockCount + ops.outOfStockCount
@@ -137,15 +161,6 @@ export default async function SuperAdminDashboard() {
       value: ops.totalAssets,
       delta: `${ops.totalStockSkus} stock SKUs`,
       href: '/super-admin/records',
-    },
-    {
-      label: 'Recommendations',
-      value: recommendationCount,
-      delta:
-        recommendationCount === 0
-          ? 'no action flagged'
-          : 'replenishment, disposal, idle',
-      href: '/super-admin/recommendations',
     },
     {
       label: 'Low / out of stock',
@@ -222,6 +237,19 @@ export default async function SuperAdminDashboard() {
             </div>
           </Card>
         ))}
+        <Suspense
+          fallback={
+            <Card className={`${styles.statCard} p-4`}>
+              <span className={styles.statLabel}>Recommendations</span>
+              <span className={styles.statValue}>—</span>
+              <div className={styles.statFooter}>
+                <span className={styles.statDelta}>scanning history…</span>
+              </div>
+            </Card>
+          }
+        >
+          <RecommendationStatCard />
+        </Suspense>
       </div>
 
       <Suspense fallback={<ChartFallback />}>

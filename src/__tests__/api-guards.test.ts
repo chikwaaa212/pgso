@@ -30,11 +30,11 @@ function assertGuardOrder(
 }
 
 describe("api/health stays public (load-balancer checks)", () => {
-  it("has no auth gate and middleware lists it public", () => {
+  it("has no auth gate and the proxy lists it public", () => {
     const route = src("../app/api/health/route.ts");
     assert.doesNotMatch(route, /401|getUser/);
-    const middleware = src("../../middleware.ts");
-    assert.match(middleware, /\/api\/health/);
+    const proxy = src("../proxy.ts");
+    assert.match(proxy, /\/api\/health/);
   });
 });
 

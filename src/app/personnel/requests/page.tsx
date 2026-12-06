@@ -405,6 +405,9 @@ function PersonnelRequestsContent() {
   // Full pick-list (registered assets + stock lots), loaded once per dialog.
   const [assets, setAssets] = useState<AssetOption[]>([]);
   const [employeeId, setEmployeeId] = useState("");
+  /** Allow filing for someone who has no account yet — type their name. */
+  const [employeeManual, setEmployeeManual] = useState(false);
+  const [employeeName, setEmployeeName] = useState("");
   const [requestType, setRequestType] = useState("transfer");
   const [assetId, setAssetId] = useState("");
   // Item details starts by picking the kind (asset vs stock) with a tab banner;
@@ -664,6 +667,8 @@ function PersonnelRequestsContent() {
 
   function resetForm() {
     setEmployeeId("");
+    setEmployeeManual(false);
+    setEmployeeName("");
     setRequestType("transfer");
     setItemKind("asset");
     setAssetId("");
@@ -729,7 +734,9 @@ function PersonnelRequestsContent() {
     const requesterName =
       requestType === "stock_replenishment"
         ? "You"
-        : (employees.find((e) => e.id === employeeId)?.full_name ?? "—");
+        : employeeManual
+          ? employeeName.trim() || "—"
+          : (employees.find((e) => e.id === employeeId)?.full_name ?? "—");
     const optimisticDescription =
       requestType === "new_assignment"
         ? lines
@@ -780,6 +787,7 @@ function PersonnelRequestsContent() {
     try {
       const res = await createRequest({
         employeeId,
+        employeeName: employeeManual ? employeeName.trim() : undefined,
         requestType,
         assetId: assetId === "" ? undefined : assetId,
         quantity:
@@ -875,7 +883,8 @@ function PersonnelRequestsContent() {
       ? assetId !== "" &&
         Number.isInteger(restockQtyNum) &&
         restockQtyNum >= 1
-      : employeeId !== "" &&
+      : (employeeId !== "" ||
+          (employeeManual && employeeName.trim() !== "")) &&
         (requestType === "transfer"
           ? assetId !== "" &&
             (transferToMode === "select"
@@ -1229,7 +1238,20 @@ function PersonnelRequestsContent() {
                       Requesting employee{" "}
                       <span className="text-red-600">*</span>
                     </Label>
-                    <Select value={employeeId} onValueChange={setEmployeeId}>
+                    <Select
+                      value={
+                        employeeManual ? "__manual" : employeeId || undefined
+                      }
+                      onValueChange={(v) => {
+                        if (v === "__manual") {
+                          setEmployeeManual(true);
+                          setEmployeeId("");
+                        } else {
+                          setEmployeeManual(false);
+                          setEmployeeId(v);
+                        }
+                      }}
+                    >
                       <SelectTrigger id="req-employee" className="w-full">
                         <SelectValue placeholder="Select employee" />
                       </SelectTrigger>
@@ -1239,8 +1261,20 @@ function PersonnelRequestsContent() {
                             {e.full_name}
                           </SelectItem>
                         ))}
+                        <SelectItem value="__manual">
+                          Type a name (no account yet)…
+                        </SelectItem>
                       </SelectContent>
                     </Select>
+                    {employeeManual ? (
+                      <Input
+                        value={employeeName}
+                        onChange={(e) => setEmployeeName(e.target.value)}
+                        placeholder="e.g. Juan Dela Cruz"
+                        aria-label="Requesting employee name"
+                        className="mt-2"
+                      />
+                    ) : null}
                   </div>
                 ) : (
                   <p className={req.formNote}>

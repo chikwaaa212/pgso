@@ -1383,22 +1383,38 @@ export async function getAssetUnits(recordId: string): Promise<AssetUnitRow[]> {
         : [];
     const names = new Map(holders.map((p) => [p.id, p.full_name ?? "Unknown employee"]));
 
-    return await Promise.all(
-      units.map(async (u) => ({
-        id: u.id,
-        item_code: u.item_code,
-        status: u.status,
-        condition: u.condition ?? asset?.condition ?? null,
-        assigned_to: u.assigned_to,
-        holder_name: u.assigned_to ? names.get(u.assigned_to) ?? "Unknown employee" : null,
-        assigned_at: u.assigned_at?.toISOString() ?? null,
-        created_at: u.created_at?.toISOString() ?? null,
-        qr_data_url: await generateAssetUnitQrDataUrl(u.id).catch(() => ""),
-      }))
-    );
+    return units.map((u) => ({
+      id: u.id,
+      item_code: u.item_code,
+      status: u.status,
+      condition: u.condition ?? asset?.condition ?? null,
+      assigned_to: u.assigned_to,
+      holder_name: u.assigned_to ? names.get(u.assigned_to) ?? "Unknown employee" : null,
+      assigned_at: u.assigned_at?.toISOString() ?? null,
+      created_at: u.created_at?.toISOString() ?? null,
+      // The pager shows one piece at a time; the overlay fetches that piece's
+      // QR on demand (getAssetUnitQr) instead of generating up to 500 per read.
+      qr_data_url: "",
+    }));
   } catch (e) {
     console.error("[getAssetUnits]", e);
     return [];
+  }
+}
+
+/** QR data URL for one tracked piece, fetched when its tag is shown. */
+export async function getAssetUnitQr(unitId: string): Promise<string> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(unitId)) {
+    return "";
+  }
+  try {
+    const { getPersonnelScope } = await import("@/lib/personnel-scope");
+    const scope = await getPersonnelScope();
+    if (scope.isEmpty || !scope.isPersonnel) return "";
+    return await generateAssetUnitQrDataUrl(unitId).catch(() => "");
+  } catch (e) {
+    console.error("[getAssetUnitQr]", e);
+    return "";
   }
 }
 
@@ -2257,11 +2273,10 @@ export async function createAsset(
   const article = get("article");
   if (!accountTitleRaw)
     return { success: false, error: "ACCOUNT TITLE is required — pick one from Master Data." };
-  if (!article) return { success: false, error: "ARTICLE is required." };
 
   // Strict mode: the title must exist in the active catalog. Asset type comes
   // from the catalog row(s) for that title (the form auto-fills it when a
-  // title maps to a single type). The account code is system-owned below.
+  // title maps to a single type). The account code is an optional manual entry.
   const catalogEntries = await getActiveCatalogEntries();
   const titleMatches = catalogEntries.filter(
     (e) => (e.title ?? "").trim().toUpperCase() === accountTitleRaw.toUpperCase()
@@ -2293,12 +2308,22 @@ export async function createAsset(
       error: `"${accountTitle}" has no asset type in Master Data — ask your Super Admin to update it.`,
     };
 
-  const accountCode = await allocateAssetAccountCode();
-  if (!accountCode)
-    return {
-      success: false,
-      error: "Could not allocate a unique account code. Please try again.",
-    };
+  // Optional: admins/personnel may type the code themselves. It is left blank
+  // when unknown and can be filled in later on the asset detail page.
+  const accountCode = get("account_code");
+  if (accountCode) {
+    const duplicate = await prisma.asset.findFirst({
+      where: {
+        OR: [{ account_code: accountCode }, { property_number: accountCode }],
+      },
+      select: { id: true },
+    });
+    if (duplicate)
+      return {
+        success: false,
+        error: `ACCOUNT CODE "${accountCode}" is already used by another asset.`,
+      };
+  }
 
   const unitRaw = get("unit");
   let unit: string | null = null;

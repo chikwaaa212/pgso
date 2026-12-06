@@ -19,6 +19,7 @@ import { parseTransferDestination } from '@/lib/transfer-target'
 import { assetOptionDisabledReason } from '@/lib/asset-option'
 import { classifyCondition } from '@/lib/reporting'
 import { claimUnits } from '@/lib/asset-units'
+import { resolveManualEmployee } from '@/lib/manual-employee'
 
 // ─── Raw data layer ──────────────────────────────────────────────────────────
 // NOTE: uses $queryRaw/$executeRaw instead of prisma.issuanceRecord so this
@@ -400,6 +401,74 @@ export async function getIssuances(): Promise<IssuanceRecordRow[]> {
   return rows
 }
 
+export interface RelatedIssuanceRow {
+  id: string
+  doc_type: string
+  doc_no: string | null
+  doc_date: string | null
+  employee_name: string
+  created_at: string | null
+}
+
+/**
+ * The few documents this one should link to: same receiver or same item.
+ * Bounded LIMIT instead of loading the whole issuance history and filtering
+ * it in the page.
+ */
+export async function getRelatedIssuances(
+  id: string,
+  limit = 8
+): Promise<RelatedIssuanceRow[]> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    return []
+  }
+  const { withScopedCache } = await import('@/lib/personnel-cache')
+  return withScopedCache(
+    'personnel:issuance-related',
+    30,
+    async () => {
+      try {
+        const scope = await getPersonnelScope()
+        if (scope.isEmpty || !scope.userId) return []
+        const { Prisma } = await import('@prisma/client')
+        const take = Math.min(
+          Math.max(Math.floor(Number(limit)) || 8, 1),
+          20
+        )
+        const owner = scope.isSuperAdmin
+          ? Prisma.empty
+          : Prisma.sql`AND ir.created_by = ${scope.userId}::uuid`
+        const rows = await prisma.$queryRaw<RelatedIssuanceRow[]>`
+          SELECT ir.id::text AS id, ir.doc_type, ir.doc_no, ir.doc_date,
+                 p.full_name AS employee_name, ir.created_at
+          FROM issuance_records ir
+          LEFT JOIN profiles p ON p.id = ir.employee_id
+          WHERE ir.id <> ${id}::uuid
+            AND (
+              ir.employee_id = (SELECT employee_id FROM issuance_records WHERE id = ${id}::uuid)
+              OR ir.asset_id = (SELECT asset_id FROM issuance_records WHERE id = ${id}::uuid)
+              OR ir.inventory_id = (SELECT inventory_id FROM issuance_records WHERE id = ${id}::uuid)
+            )
+            ${owner}
+          ORDER BY ir.created_at DESC
+          LIMIT ${take}`
+        return rows.map((r) => ({
+          id: r.id,
+          doc_type: r.doc_type,
+          doc_no: r.doc_no,
+          doc_date: r.doc_date ? isoDate(r.doc_date) : null,
+          employee_name: r.employee_name ?? 'Unknown employee',
+          created_at: isoDateTime(r.created_at),
+        }))
+      } catch (e) {
+        console.error('[getRelatedIssuances]', e)
+        return []
+      }
+    },
+    { id, limit }
+  )
+}
+
 /** Single issuance with live asset/stock snapshots for the sheet.
  * Per-record scoped Redis cache (30s) — overlay revisits are cache hits.
  * Busted automatically by bustPersonnelCache() on writes. */
@@ -733,6 +802,12 @@ export interface EvaluateLineInput {
 
 export interface EvaluateIssuanceInput {
   employeeId: string
+  /**
+   * Hand-typed recipient name used when the employee has no account yet.
+   * Resolved to (or creates) a directory profile so the issuance has a stable
+   * employee id. Ignored when `employeeId` is set.
+   */
+  employeeName?: string
   /** Exactly one of these when isForIssuance is true (single-item paths). */
   assetId?: string
   inventoryId?: string
@@ -879,7 +954,7 @@ async function evaluateAndAssign(
   requestId: string | null,
   createdBy: string | null
 ): Promise<IssuanceState> {
-  const employeeId = clean(input.employeeId)
+  let employeeId = clean(input.employeeId)
   const assetId = clean(input.assetId) || null
   const inventoryId = clean(input.inventoryId) || null
   const quantity = Math.max(1, Math.floor(Number(input.quantity) || 1))
@@ -887,7 +962,13 @@ async function evaluateAndAssign(
   const docNoInput = clean(input.docNo)
   const docDate = clean(input.docDate)
 
-  if (!employeeId) return { error: 'Select the employee receiving the item.' }
+  // No account yet? Resolve the typed name to (or create) a directory profile.
+  if (!employeeId) {
+    const manual = await resolveManualEmployee(input.employeeName ?? '', createdBy)
+    if (!manual)
+      return { error: 'Select the employee receiving the item, or type their name.' }
+    employeeId = manual.id
+  }
 
   let employeeName: string | null = null
   try {
@@ -1340,8 +1421,13 @@ async function evaluateConsolidated(
   const transferDestination = isTransfer
     ? parseTransferDestination(request?.description ?? '')
     : null
-  const employeeId = clean(input.employeeId)
-  if (!employeeId) return { error: 'Select the employee receiving the item.' }
+  let employeeId = clean(input.employeeId)
+  if (!employeeId) {
+    const manual = await resolveManualEmployee(input.employeeName ?? '', createdBy)
+    if (!manual)
+      return { error: 'Select the employee receiving the item, or type their name.' }
+    employeeId = manual.id
+  }
 
   let employeeName: string | null = null
   try {

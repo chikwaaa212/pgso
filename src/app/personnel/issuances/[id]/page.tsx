@@ -11,7 +11,7 @@ import {
   Package,
   User,
 } from "lucide-react";
-import { getIssuance, getIssuances } from "../actions";
+import { getIssuance, getRelatedIssuances } from "../actions";
 import { IssuancePdfFrame } from "@/components/personnel/IssuancePdfFrame";
 import { issuanceDocLabel } from "@/lib/issuance-rules";
 import { IssuanceToolbar } from "./toolbar";
@@ -48,7 +48,12 @@ export default async function IssuanceReportPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const issuance = await getIssuance(id);
+  // Related docs are resolved by the same-id subquery, so this tiny bounded
+  // read runs alongside the detail fetch instead of after it.
+  const [issuance, others] = await Promise.all([
+    getIssuance(id),
+    getRelatedIssuances(id, 8),
+  ]);
   if (!issuance) notFound();
 
   const docTitle = issuanceDocLabel(issuance.doc_type);
@@ -68,17 +73,6 @@ export default async function IssuanceReportPage({
     (lines
       ? lines.reduce((sum, l) => sum + (Number(l.total) || 0), 0)
       : null);
-
-  const others = (await getIssuances())
-    .filter(
-      (r) =>
-        r.id !== issuance.id &&
-        (r.employee_id === issuance.employee_id ||
-          (issuance.asset_id !== null && r.asset_id === issuance.asset_id) ||
-          (issuance.inventory_id !== null &&
-            r.inventory_id === issuance.inventory_id))
-    )
-    .slice(0, 8);
 
   const facts: { key: string; value: string; muted?: boolean }[] = [
     { key: "Document type", value: issuance.doc_type },

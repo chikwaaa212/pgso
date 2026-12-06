@@ -42,7 +42,7 @@ npm run build
   - `src/app/scan`, `src/app/info`, `src/app/page.tsx` — public.
   - `src/app/api` — health, public asset tags, and XLSX downloads.
 - **Mutations:** Server Actions (`actions.ts`) colocated with pages. Binary downloads use route handlers.
-- **Auth/routing gate:** `middleware.ts` authenticates the Supabase session, loads role/status (60s Redis cache, DB fallback), blocks pending/inactive accounts, and enforces portal boundaries.
+- **Auth/routing gate:** `src/proxy.ts` (Next.js 16 proxy; previously `middleware.ts`) authenticates the Supabase session, loads role/status (60s Redis cache, DB fallback), blocks pending/inactive accounts, and enforces portal boundaries.
 - **Database:** Prisma is the single access layer. Raw SQL is used only for selective paginated/aggregated reads.
 - **Supporting services:** Supabase (Auth, Storage, Realtime), Upstash Redis (REST cache), ExcelJS/SheetJS for workbooks, `qrcode`/`jsQR` for tags.
 - **Path alias:** `@/*` → `src/*`.
@@ -60,7 +60,7 @@ npm run build
 - Enforce role checks in **both** middleware and the server action.
 - Enforce ownership with `personnel-scope.ts` or explicit `created_by` / `received_by` / `inspector_id` / `assigned_to` comparisons.
 - Super Admin reuses personnel readers; scope helpers return `isSuperAdmin` so owner filters are skipped rather than duplicated.
-- **Super Admin delivery/inspection exception:** admins may log deliveries and then inspect (process) **only the deliveries they logged**. Every other personnel record stays read-only. Editing a logged delivery (`updateDelivery`) and generating/attaching IAR remain admin-restricted. Enforce this per row in the UI (`mine`) **and** in the action (`received_by !== userId` → reject).
+- **Super Admin delivery/inspection exception:** admins may log deliveries and then inspect (process) **only the deliveries they logged**. Every other personnel record stays read-only. Editing a logged delivery (`updateDelivery`) and attaching IAR remain admin-restricted. Generating the IAR is allowed for the deliveries the admin logged and inspected themselves. Enforce this per row in the UI (`mine`) **and** in the action (`received_by !== userId` → reject).
 
 ## Domain invariants — do not break
 
@@ -118,7 +118,7 @@ npm run build
 
 | Concern | File(s) |
 | --- | --- |
-| Route gating, public paths, role cache | `middleware.ts` |
+| Route gating, public paths, role cache | `src/proxy.ts` |
 | Server-side role assertions | `src/lib/auth-guard.ts` |
 | Ownership scope + memoized identity/profile | `src/lib/personnel-scope.ts` |
 | Deliveries/inspections (shared portals, admin log + inspect parity) | `src/app/personnel/deliveries/{page,delivery-table,log-delivery-modal,actions}.tsx`, `src/app/personnel/inspections/{page,actions}.tsx`, `src/app/super-admin/inspections/[id]/page.tsx`, `src/lib/portal-path.ts` |
@@ -146,7 +146,7 @@ npm run build
 
 Required to boot: `DATABASE_URL`, `DIRECT_URL`, `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `NEXT_PUBLIC_APP_URL`.
 
-Optional: `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` (without them the app still works, with slower middleware), `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_PASSWORD`, `SUPER_ADMIN_NAME`, `PERF_TRACE`.
+Optional: `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` (without them the app still works, with slower middleware), `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_PASSWORD`, `SUPER_ADMIN_NAME`, `GMAIL`, `APP_PASSWORD` (Gmail SMTP for signup verification codes), `MAIL_FROM_NAME`, `SIGNUP_OTP_SECRET`, `PERF_TRACE`.
 
 Full list and setup instructions are in `README.md` sections 10–12.
 

@@ -23,7 +23,6 @@ import {
 import { useToast } from "@/components/ui/toaster";
 import {
   createAsset,
-  generateAssetAccountCode,
   importAssetsFromExcel,
   type CreateAssetState,
   type ImportAssetsState,
@@ -56,7 +55,7 @@ function Field({
   children: React.ReactNode;
 }) {
   return (
-    <div className="grid gap-1.5">
+    <div className="grid content-start gap-1.5 self-start">
       <Label>
         {label}
         {required ? (
@@ -243,13 +242,12 @@ export function AddAssetDialog({
   const [error, setError] = useState("");
   const formRef = useRef<HTMLFormElement>(null);
   const { toast } = useToast();
-  // Strict mode: title + type come from Master Data; the code is system-owned
-  // and allocated on the server (same AST-xxx-xx-xx sequence as deliveries).
+  // Strict mode: title + type come from Master Data. The account code is an
+  // optional manual entry — leave it blank when unknown and fill it in on the
+  // asset detail page later.
   const master = useMasterData();
   const [accountTitle, setAccountTitle] = useState<string | undefined>(undefined);
   const [assetType, setAssetType] = useState<string | undefined>(undefined);
-  const [accountCode, setAccountCode] = useState("");
-  const [generatingCode, setGeneratingCode] = useState(false);
   const [unit, setUnit] = useState<string | undefined>(undefined);
   const [dateAcquired, setDateAcquired] = useState<Date | undefined>(undefined);
   const [dateReceived, setDateReceived] = useState<Date | undefined>(undefined);
@@ -257,9 +255,6 @@ export function AddAssetDialog({
   // be created as Available.
   const [condition, setCondition] = useState("serviceable");
   const unserviceable = classifyCondition(condition) === "unserviceable";
-  // Only the latest request may write the code (fast open/close never leaves
-  // a stale preview behind).
-  const codeRequestRef = useRef(0);
 
   const accountTitles = useMemo(() => {
     const titles = new Map<string, string>();
@@ -297,29 +292,11 @@ export function AddAssetDialog({
     setAssetType(list.length === 1 ? list[0] : undefined);
   }
 
-  async function previewAccountCode() {
-    const requestId = ++codeRequestRef.current;
-    setGeneratingCode(true);
-    const res = await generateAssetAccountCode().catch(() => ({
-      error: "Could not reach the server — try again.",
-    }));
-    if (requestId !== codeRequestRef.current) return;
-    setGeneratingCode(false);
-    if ("error" in res) {
-      toast({ title: "Could not generate a code", description: res.error, variant: "error" });
-      return;
-    }
-    setAccountCode(res.code);
-  }
-
   function handleOpenChange(v: boolean) {
     setOpen(v);
     if (!v) {
       setAccountTitle(undefined);
       setAssetType(undefined);
-      setAccountCode("");
-      codeRequestRef.current++;
-      setGeneratingCode(false);
       setUnit(undefined);
       setDateAcquired(undefined);
       setDateReceived(undefined);
@@ -351,7 +328,6 @@ export function AddAssetDialog({
         formRef.current?.reset();
         setAccountTitle(undefined);
         setAssetType(undefined);
-        setAccountCode("");
         setUnit(undefined);
         setDateAcquired(undefined);
         setDateReceived(undefined);
@@ -377,10 +353,7 @@ export function AddAssetDialog({
     <>
       <Button
         type="button"
-        onClick={() => {
-          setOpen(true);
-          void previewAccountCode();
-        }}
+        onClick={() => setOpen(true)}
         className={triggerClassName}
       >
         Add asset
@@ -390,10 +363,10 @@ export function AddAssetDialog({
           <DialogHeader>
             <DialogTitle>Add asset</DialogTitle>
             <DialogDescription>
-              ACCOUNT TITLE and ARTICLE are required. Pick the title from Master
-              Data — the asset type fills in automatically and the ACCOUNT CODE is
-              generated for you. PROPERTY No. becomes the QR code — leave it blank
-              to assign later.
+              ACCOUNT TITLE is required. Pick the title from Master Data and the
+              asset type fills in automatically. ACCOUNT CODE and ARTICLE are
+              optional — leave them blank and fill them in later if needed.
+              PROPERTY No. becomes the QR code — leave it blank to assign later.
             </DialogDescription>
           </DialogHeader>
           <form ref={formRef} action={submit}>
@@ -466,23 +439,21 @@ export function AddAssetDialog({
               <Field label="ACCOUNT CODE">
                 <>
                   <Input
-                    value={generatingCode ? "Generating…" : accountCode}
-                    readOnly
-                    placeholder="Opens with a generated code"
-                    className={cn(inputCls, "bg-navy-50")}
+                    name="account_code"
+                    placeholder="Optional — e.g. 1-06-05-020"
+                    className={inputCls}
                   />
-                  <input type="hidden" name="account_code" value={accountCode} />
                   <p className="text-xs text-navy-500">
-                    Generated automatically in the AST-xxx-xx-xx format — no typing
-                    needed.
+                    Optional. Leave it blank if unknown — you can add it later on
+                    the asset detail page.
                   </p>
                 </>
               </Field>
               <Field label="PROPERTY No. (QR)">
                 <Input name="qr_code" placeholder="e.g. OFFICE-ITEM 001" className={inputCls} />
               </Field>
-              <Field label="ARTICLE" required>
-                <Input name="article" required placeholder="e.g. TRACTOR" className={inputCls} />
+              <Field label="ARTICLE">
+                <Input name="article" placeholder="e.g. TRACTOR" className={inputCls} />
               </Field>
               <Field label="ACCOUNT NAME">
                 <Input name="account_name" placeholder="e.g. MACHINERY" className={inputCls} />

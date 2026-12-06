@@ -60,3 +60,16 @@ export interface SignupState {
   /** True when the address is already verified — client should point to login. */
   alreadyVerified?: boolean;
 }
+
+export interface PasswordResetState {
+  error?: string;
+  email?: string;
+  /** True when a reset code was emailed and the client should show the code step. */
+  needsVerification?: boolean;
+  /** Short-lived token returned after a correct code, used to set a new password. */
+  resetToken?: string;
+  /** True when the password was changed successfully. */
+  success?: boolean;
+  /** True when a fresh reset code was emailed. */
+  resent?: boolean;
+}

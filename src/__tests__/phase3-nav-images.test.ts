@@ -26,9 +26,9 @@ describe("nav prefetch map: first-page keys match their target pages", () => {
     assert.match(map, /module: 'personnel',\s*resource: 'assets',\s*page: 1,/);
     assert.match(map, /getUnifiedAssetsPage\(\{\s*page: 1,/);
   });
-  it("personnel requests key uses the shared factory (FIXED_PAGE_SIZE, all/all)", () => {
+  it("personnel requests key matches the queue window (100, all/all)", () => {
     assert.match(map, /module: 'personnel',\s*resource: 'requests',/);
-    assert.match(map, /pageSize: FIXED_PAGE_SIZE,/);
+    assert.match(map, /pageSize: 100,/);
     assert.match(map, /forRecipient: true,/);
   });
   it("admin entries use the shared factory with matching fetchers", () => {
@@ -41,8 +41,10 @@ describe("nav prefetch map: first-page keys match their target pages", () => {
     assert.match(map, /getRequestsPage\(\{ page: 1, pageSize: 100 \}\)/);
   });
   it("employee entries mirror the snapshot compositions", () => {
-    assert.match(map, /getMyAssets\(\), getMyAssetRequests\(\)/);
-    assert.match(map, /getMyRequests\(\), getMyRequestOptions\(\)/);
+    assert.match(map, /getMyAssets\(\{ includeQr: false \}\), getMyAssetRequests\(\)/);
+    // The list warms on hover; the heavier form-option catalog is lazy.
+    assert.match(map, /run: \(\) => getMyRequests\(\),/);
+    assert.ok(!map.includes("getMyRequestOptions()"), "options must not be prefetched");
   });
   it("unknown hrefs prefetch nothing (safe spread everywhere)", () => {
     const body = map.slice(map.indexOf("export function navPrefetchProps"));

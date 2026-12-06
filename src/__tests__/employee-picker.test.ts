@@ -180,17 +180,45 @@ describe("personnel request dialog: dropdown-only picker", () => {
   });
 });
 
+describe("employee pickers accept a typed name when no account exists", () => {
+  it("requests dialog offers a typed-name fallback and sends it", () => {
+    const page = src("../app/personnel/requests/page.tsx");
+    assert.match(page, /Type a name \(no account yet\)/);
+    assert.match(page, /employeeName: employeeManual \? employeeName\.trim\(\) : undefined/);
+    const actions = src("../app/personnel/requests/actions.ts");
+    assert.match(actions, /resolveManualEmployee/);
+    assert.match(actions, /employeeName\?: string/);
+  });
+
+  it("issuance dialog offers a typed-name fallback and sends it", () => {
+    const dialog = src("../components/personnel/IssuanceDialog.tsx");
+    assert.match(dialog, /MANUAL_EMPLOYEE/);
+    assert.match(dialog, /Type a name \(no account yet\)/);
+    assert.match(dialog, /employeeName: employeeName\.trim\(\) \|\| undefined/);
+    const actions = src("../app/personnel/issuances/actions.ts");
+    assert.match(actions, /resolveManualEmployee/);
+  });
+
+  it("creates or reuses a directory profile for the typed name", () => {
+    const lib = src("../lib/manual-employee.ts");
+    assert.match(lib, /export async function resolveManualEmployee/);
+    assert.match(lib, /role: 'employee'/);
+    assert.match(lib, /status: 'active'/);
+  });
+});
+
 describe("employee request form options wiring", () => {
   const page = src("../app/employee/requests/page.tsx");
   const form = src("../app/employee/requests/request-form.tsx");
-  it("loads the full option list once (dropdown-only picker)", () => {
-    assert.match(page, /getMyRequestOptions\(\)/);
+  it("loads the option list only when the dialog opens", () => {
+    assert.match(page, /getMyRequestOptions,/);
+    assert.match(page, /enabled: dialogOpen/);
     assert.ok(!page.includes("useDebouncedValue"), "no debounced server search");
   });
   it("passes the pick-lists into the form", () => {
-    assert.match(page, /assets=\{options\.assets\}/);
-    assert.match(page, /personnel=\{options\.personnel\}/);
-    assert.match(page, /employees=\{options\.employees/);
+    assert.match(page, /assets=\{formOptions\.assets\}/);
+    assert.match(page, /personnel=\{formOptions\.personnel\}/);
+    assert.match(page, /employees=\{formOptions\.employees/);
   });
   it("form has no item search input", () => {
     assert.ok(!form.includes('aria-label="Search items"'));

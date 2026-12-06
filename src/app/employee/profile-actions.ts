@@ -86,17 +86,16 @@ export async function completeMyProfile(
     fieldErrors.suffix = 'Select a valid suffix.'
   }
 
-  if (!employeeNo) fieldErrors.employeeNo = 'Employee ID is required.'
-  else if (employeeNo.length < 2) fieldErrors.employeeNo = 'Employee ID is too short.'
-  else if (!EMP_NO_RE.test(employeeNo)) {
-    fieldErrors.employeeNo = 'Letters, numbers, dash, slash and spaces only.'
+  // Everything except the name is optional — validate only when provided.
+  if (employeeNo) {
+    if (employeeNo.length < 2) fieldErrors.employeeNo = 'Employee ID is too short.'
+    else if (!EMP_NO_RE.test(employeeNo)) {
+      fieldErrors.employeeNo = 'Letters, numbers, dash, slash and spaces only.'
+    }
   }
 
-  if (!departmentRaw) fieldErrors.department = 'Department is required.'
-  if (!position) fieldErrors.position = 'Position is required.'
-  else if (position.length < 2) fieldErrors.position = 'Position is too short.'
-  if (!office) fieldErrors.office = 'Office is required.'
-  else if (office.length < 2) fieldErrors.office = 'Office is too short.'
+  if (position && position.length < 2) fieldErrors.position = 'Position is too short.'
+  if (office && office.length < 2) fieldErrors.office = 'Office is too short.'
 
   // Department must exist in the admin-managed master list when it is non-empty.
   let department = departmentRaw
@@ -122,14 +121,16 @@ export async function completeMyProfile(
 
   // Unique employee ID (excluding self so re-submits don't false-positive).
   try {
-    const clash = await prisma.profile.findFirst({
-      where: { employee_no: employeeNo, NOT: { id: userId } },
-      select: { id: true },
-    })
-    if (clash) {
-      return {
-        error: 'This Employee ID is already registered.',
-        fieldErrors: { employeeNo: 'This Employee ID is already registered.' },
+    if (employeeNo) {
+      const clash = await prisma.profile.findFirst({
+        where: { employee_no: employeeNo, NOT: { id: userId } },
+        select: { id: true },
+      })
+      if (clash) {
+        return {
+          error: 'This Employee ID is already registered.',
+          fieldErrors: { employeeNo: 'This Employee ID is already registered.' },
+        }
       }
     }
   } catch (e) {
@@ -162,10 +163,10 @@ export async function completeMyProfile(
         middle_name: middleName || null,
         last_name: lastName,
         suffix: suffix || null,
-        employee_no: employeeNo,
-        department,
-        position,
-        office,
+        employee_no: employeeNo || null,
+        department: department || null,
+        position: position || null,
+        office: office || null,
         full_name: fullName,
         profile_completed: true,
         profile_completed_at: new Date(),

@@ -87,37 +87,37 @@ function itemCode(request: RequestRow) {
 }
 
 export default function EmployeeRequestsPage() {
-  // Cached snapshot (my requests + form options): back-navigation paints
-  // instantly from memory / sessionStorage and only revalidates silently
-  // when stale (30s, matching the personnel lists) - same SWR pattern as
-  // the personnel dashboard / deliveries pages. A DB outage never crashes
-  // the page: stale data stays visible and only cold starts surface the
-  // error with a Retry.
+  // Cached list snapshot. The heavier form-options read (full asset catalog +
+  // personnel + employee pickers) is loaded only when the dialog opens, so the
+  // page paints without paying for pickers the user may never use.
   const { data: snapshot, loading, error, refresh, mutate } = useCachedAction(
     buildQueryKey({ module: 'employee', resource: 'requests' }),
-    () =>
-      Promise.all([getMyRequests(), getMyRequestOptions()]).then(
-        ([requests, options]) => ({ requests, options })
-      ),
+    getMyRequests,
     { staleTime: 30_000 }
+  );
+
+  const [dialogOpen, setDialogOpen] = useState(false);
+
+  const { data: options, loading: optionsLoading } = useCachedAction(
+    buildQueryKey({ module: 'employee', resource: 'requests-options' }),
+    getMyRequestOptions,
+    { staleTime: 60_000, enabled: dialogOpen }
   );
 
   // Optimistic filing: the new request paints instantly (temp row on top);
   // success reconciles via silent refresh, failure rolls the temp row back.
   // Same pattern as personnel asset create - never throws, never fetches.
   const handleOptimisticFile = useCallback((temp: RequestRow) => {
-    mutate((prev) => (prev ? { ...prev, requests: [temp, ...prev.requests] } : prev));
+    mutate((prev) => (prev ? [temp, ...prev] : prev));
   }, [mutate]);
   const handleOptimisticRollback = useCallback((tempId: string) => {
-    mutate((prev) =>
-      prev ? { ...prev, requests: prev.requests.filter((r) => r.id !== tempId) } : prev
-    );
+    mutate((prev) => prev?.filter((r) => r.id !== tempId));
   }, [mutate]);
 
-  const requests = useMemo(() => snapshot?.requests ?? [], [snapshot]);
-  const options = useMemo(
-    () => snapshot?.options ?? { assets: [], personnel: [], employees: [] },
-    [snapshot]
+  const requests = useMemo(() => snapshot ?? [], [snapshot]);
+  const formOptions = useMemo(
+    () => options ?? { assets: [], personnel: [], employees: [] },
+    [options]
   );
 
   const counts = useMemo(() => {
@@ -132,7 +132,6 @@ export default function EmployeeRequestsPage() {
 
   const [status, setStatus] = useState<string>("all");
   const [query, setQuery] = useState("");
-  const [dialogOpen, setDialogOpen] = useState(false);
 
   const visibleRequests = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -359,9 +358,10 @@ export default function EmployeeRequestsPage() {
       <NewRequestDialog
         open={dialogOpen}
         onOpenChange={setDialogOpen}
-        assets={options.assets}
-        personnel={options.personnel}
-        employees={options.employees ?? []}
+        assets={formOptions.assets}
+        personnel={formOptions.personnel}
+        employees={formOptions.employees ?? []}
+        optionsLoading={optionsLoading}
         onFiled={refresh}
         onOptimisticFile={handleOptimisticFile}
         onOptimisticRollback={handleOptimisticRollback}

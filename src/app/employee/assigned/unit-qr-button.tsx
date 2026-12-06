@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Download, QrCode, ScanLine, ShieldCheck, X } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import type { MyAssetUnit } from "@/app/employee/actions";
+import { getMyAssetUnitQr, type MyAssetUnit } from "@/app/employee/actions";
 import qr from "@/app/personnel/issues/qr-record.module.css";
 
 export interface UnitQrParent {
@@ -40,7 +40,21 @@ export function UnitQrButton({
   parent: UnitQrParent;
 }) {
   const [open, setOpen] = useState(false);
+  // The bulk Assigned read no longer ships a QR for every piece; fetch this
+  // one on demand the first time the overlay opens.
+  const [qrUrl, setQrUrl] = useState(unit.qr_data_url ?? "");
+  const [qrLoading, setQrLoading] = useState(false);
   const status = unit.status ? unit.status.toUpperCase() : "ASSIGNED";
+
+  const handleOpen = () => {
+    setOpen(true);
+    if (qrUrl || qrLoading) return;
+    setQrLoading(true);
+    getMyAssetUnitQr(unit.id)
+      .then((url) => setQrUrl(url))
+      .catch(() => setQrUrl(""))
+      .finally(() => setQrLoading(false));
+  };
 
   const rows = [
     { key: "Article", value: parent.article?.trim() || "—" },
@@ -58,7 +72,7 @@ export function UnitQrButton({
     <>
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={handleOpen}
         className={qr.trigger}
         title={`View the QR record for ${unit.item_code}`}
       >
@@ -94,16 +108,18 @@ export function UnitQrButton({
             <div className={qr.body}>
               <div className={qr.qrPanel}>
                 <div className={qr.qrFrame}>
-                  {unit.qr_data_url ? (
+                  {qrUrl ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
-                      src={unit.qr_data_url}
+                      src={qrUrl}
                       alt={`QR record for ${unit.item_code}`}
                       width={168}
                       height={168}
                       loading="lazy"
                       decoding="async"
                     />
+                  ) : qrLoading ? (
+                    <span className="text-xs text-navy-500">Loading QR…</span>
                   ) : null}
                 </div>
                 <p className={qr.scanHint}>
@@ -132,9 +148,9 @@ export function UnitQrButton({
                 </span>
               </p>
               <div className={`${qr.actions} ${qr.noPrint}`}>
-                {unit.qr_data_url ? (
+                {qrUrl ? (
                   <a
-                    href={unit.qr_data_url}
+                    href={qrUrl}
                     download={`${unit.item_code}.svg`}
                     className={qr.btnPrimary}
                   >

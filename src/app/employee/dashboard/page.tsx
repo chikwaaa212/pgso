@@ -22,7 +22,15 @@ import { getSessionIdentity } from "@/lib/personnel-scope";
 import { cacheKey, withCache } from "@/lib/personnel-cache";
 import prisma from "@/lib/prisma";
 import { requestTypeLabel } from "@/app/personnel/requests/request-types";
-import { getMyAssets, getMyDocs, getMyRequests } from "../actions";
+import {
+  getMyAssets,
+  getMyDocs,
+  getMyDocsCount,
+  getMyRequestSummary,
+  type MyAssetRow,
+  type MyDocRow,
+  type MyRequestSummary,
+} from "../actions";
 import styles from "./page.module.css";
 
 /** Plain ASCII date so the overview never falls back to a broken glyph. */
@@ -73,6 +81,30 @@ export default async function EmployeeDashboard() {
   // Memoized identity shared with the layout (one Auth verification per
   // request instead of two) - claims-first, getUser fallback.
   const { userId, email } = await getSessionIdentity();
+
+  // Kick off the dashboard reads immediately. They only depend on the user
+  // id, so the profile lookup below can run in parallel instead of being a
+  // prerequisite round-trip. Only the preview rows are fetched — no QR SVGs
+  // and no full request window.
+  const dashboardData: Promise<
+    [MyAssetRow[], MyDocRow[], number, MyRequestSummary]
+  > = userId
+    ? Promise.all([
+        getMyAssets({ includeQr: false }),
+        getMyDocs({ limit: 4 }),
+        getMyDocsCount(),
+        getMyRequestSummary(4),
+      ])
+    : Promise.resolve([
+        [] as MyAssetRow[],
+        [] as MyDocRow[],
+        0,
+        {
+          total: 0,
+          counts: { pending: 0, approved: 0, completed: 0, rejected: 0 },
+          latest: [],
+        } as MyRequestSummary,
+      ]);
 
   let displayName = "Employee";
   let contextLine: string | null = null;
@@ -157,17 +189,13 @@ export default async function EmployeeDashboard() {
     }
   }
 
-  const [assets, docs, requests] = userId
-    ? await Promise.all([getMyAssets(), getMyDocs(), getMyRequests()])
-    : [[], [], []];
+  const [assets, docs, docsCount, requestSummary] = await dashboardData;
 
   const registryAssets = assets.filter((a) => a.kind === "asset");
   const stockLots = assets.filter((a) => a.kind === "stock");
   const stockQuantity = stockLots.reduce((sum, a) => sum + (a.quantity ?? 0), 0);
-  const pendingRequests = requests.filter((r) => r.status === "pending");
-  const approvedRequests = requests.filter((r) => r.status === "approved");
-  const completedRequests = requests.filter((r) => r.status === "completed");
-  const rejectedRequests = requests.filter((r) => r.status === "rejected");
+  const requests = requestSummary.latest;
+  const requestCounts = requestSummary.counts;
 
   const kpis = [
     {
@@ -186,25 +214,25 @@ export default async function EmployeeDashboard() {
     },
     {
       label: "PAR / ICS documents",
-      value: docs.length,
+      value: docsCount,
       hint: docs[0] ? `Latest: ${fmtDay(docs[0].doc_date)}` : "Nothing issued yet",
       icon: FileText,
       href: "/employee/requests",
     },
     {
       label: "My requests",
-      value: requests.length,
-      hint: `${pendingRequests.length} awaiting approval`,
+      value: requestSummary.total,
+      hint: `${requestCounts.pending} awaiting approval`,
       icon: ClipboardList,
       href: "/employee/requests",
     },
   ];
 
   const statusSummary = [
-    { label: "Pending", value: pendingRequests.length, tone: styles.barPending },
-    { label: "Approved", value: approvedRequests.length, tone: styles.barApproved },
-    { label: "Completed", value: completedRequests.length, tone: styles.barCompleted },
-    { label: "Rejected", value: rejectedRequests.length, tone: styles.barRejected },
+    { label: "Pending", value: requestCounts.pending, tone: styles.barPending },
+    { label: "Approved", value: requestCounts.approved, tone: styles.barApproved },
+    { label: "Completed", value: requestCounts.completed, tone: styles.barCompleted },
+    { label: "Rejected", value: requestCounts.rejected, tone: styles.barRejected },
   ];
   const statusTotal = statusSummary.reduce((sum, item) => sum + item.value, 0);
 
@@ -387,7 +415,7 @@ export default async function EmployeeDashboard() {
               </div>
             </div>
 
-            {requests.length === 0 ? (
+            {requestSummary.total === 0 ? (
               <div className={styles.empty}>
                 <ClipboardList size={20} aria-hidden="true" />
                 <p>No requests yet.</p>
@@ -511,7 +539,7 @@ export default async function EmployeeDashboard() {
               </Link>
             </header>
 
-            {docs.length === 0 ? (
+            {docsCount === 0 ? (
               <div className={styles.empty}>
                 <FileText size={20} aria-hidden="true" />
                 <p>No documents yet.</p>

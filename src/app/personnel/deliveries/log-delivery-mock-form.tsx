@@ -284,11 +284,18 @@ export function LogDeliveryMockForm({
     if (value && step3.items.length > 0) void regenerateItemCodes(value);
   };
 
-  /** Re-code item lines instantly when the kind (AST vs STK) changes. */
+  /**
+   * Re-code item lines instantly when the kind changes. Stock codes are
+   * system-generated; asset codes are optional manual entries, so switching to
+   * Asset clears them instead of inventing new ones.
+   */
   const regenerateItemCodes = (kindValue: string) => {
     const kind = kindValue === "stock" ? "stock" : "asset";
     setStep3((prev) => ({
-      items: prev.items.map((item) => ({ ...item, code: randomAccountCode(kind) })),
+      items: prev.items.map((item) => ({
+        ...item,
+        code: kind === "stock" ? randomAccountCode(kind) : "",
+      })),
     }));
   };
 
@@ -363,7 +370,8 @@ export function LogDeliveryMockForm({
         ...prev.items,
         {
           id: crypto.randomUUID(),
-          code: randomAccountCode(kind),
+          // Stock codes are system-owned; asset codes are optional manual input.
+          code: kind === "stock" ? randomAccountCode(kind) : "",
           description: "",
           itemDescription: "",
           units: "",
@@ -761,15 +769,22 @@ export function LogDeliveryMockForm({
           Received By <span className="font-normal text-navy-500">(personnel account)</span>
         </Label>
         <Select
-          value={recipient.recipientName}
-          onValueChange={handleRecipientChange}
+          // Options are keyed by profile id, not by name: two active personnel
+          // can share a full name, and a duplicate option value makes Radix
+          // emit duplicate React keys and pick the wrong entry. The selected
+          // id maps back to the recorded recipient_name on change.
+          value={recipients.find((p) => p.name === recipient.recipientName)?.id ?? ""}
+          onValueChange={(id) => {
+            const person = recipients.find((p) => p.id === id);
+            if (person) handleRecipientChange(person.name);
+          }}
         >
           <SelectTrigger id="recipient-account" className="w-full">
             <SelectValue placeholder="Select a PGSO personnel account" />
           </SelectTrigger>
           <SelectContent>
             {recipients.map((person) => (
-              <SelectItem key={person.id} value={person.name}>
+              <SelectItem key={person.id} value={person.id}>
                 {person.name}
                 {person.position ? ` — ${person.position}` : ""}
               </SelectItem>
@@ -796,7 +811,9 @@ export function LogDeliveryMockForm({
         <div>
           <p className="text-sm font-semibold text-navy-800">Items delivered</p>
           <p className="text-xs text-navy-500">
-            Each item gets its own generated account code.
+            {step1.deliveryKind === "stock"
+              ? "Each item gets its own generated stock code."
+              : "Account codes are optional for assets — type one if you have it, or leave it blank."}
           </p>
         </div>
         <span className="rounded-full border border-navy-200 bg-navy-50 px-2.5 py-1 text-[11px] font-medium text-navy-600">
@@ -825,9 +842,11 @@ export function LogDeliveryMockForm({
                   <span className="text-xs font-semibold text-navy-700">
                     Item {index + 1}
                   </span>
-                  <span className="max-w-[12rem] truncate rounded-full border border-navy-200 bg-white px-2 py-0.5 font-mono text-[10px] tracking-wide text-navy-500">
-                    {item.code || "Code pending"}
-                  </span>
+                  {step1.deliveryKind === "stock" || item.code ? (
+                    <span className="max-w-[12rem] truncate rounded-full border border-navy-200 bg-white px-2 py-0.5 font-mono text-[10px] tracking-wide text-navy-500">
+                      {item.code || "Code pending"}
+                    </span>
+                  ) : null}
                 </div>
                 <button
                   type="button"
@@ -873,6 +892,29 @@ export function LogDeliveryMockForm({
                   />
                 </div>
               </div>
+              {step1.deliveryKind !== "stock" ? (
+                <div className="mt-3 px-4">
+                  <Label
+                    htmlFor={`item-code-${item.id}`}
+                    className="mb-1 block text-sm font-medium"
+                  >
+                    Account Code{" "}
+                    <span className="font-normal text-navy-400">(optional)</span>
+                  </Label>
+                  <Input
+                    id={`item-code-${item.id}`}
+                    value={item.code}
+                    onChange={(e) =>
+                      handleItemChange(item.id, "code", e.target.value)
+                    }
+                    placeholder="e.g. AST-PLT-YTPC"
+                  />
+                  <p className="mt-1 text-xs text-navy-500">
+                    Type the asset&apos;s account code if you have one. Unlike
+                    stock items, asset codes are never generated automatically.
+                  </p>
+                </div>
+              ) : null}
               <div className="mt-3 grid grid-cols-[5rem_minmax(0,1fr)_9rem] gap-3 px-4 pb-4">
                 <div>
                   <Label

@@ -130,15 +130,21 @@ function str(v: unknown): string | null {
  * reassigned away). It stays visible as history, but its Status is resolved
  * as Returned / not in custody rather than "In my hand".
  */
-export async function getMyAssets(): Promise<MyAssetRow[]> {
+export async function getMyAssets(
+  opts: { includeQr?: boolean } = {}
+): Promise<MyAssetRow[]> {
   let userId = ''
   try {
     ;({ userId } = await requireEmployee())
   } catch {
     return []
   }
+  // QR SVGs are only rendered inside the "View QR" overlay, which now calls
+  // `getMyAssetUnitQr` on demand. The bulk read defaults to no QR data URLs;
+  // pass `includeQr: true` only when a caller really needs every tag inline.
+  const includeQr = opts.includeQr === true
   // Auth first, then scoped read-through (per-employee key: never shared).
-  const ck = cacheKey('employee:my-assets', { u: userId })
+  const ck = cacheKey('employee:my-assets', { u: userId, qr: includeQr ? 1 : 0 })
   try {
     const hit = await cacheGet<MyAssetRow[]>(ck)
     if (hit) return hit
@@ -235,10 +241,12 @@ export async function getMyAssets(): Promise<MyAssetRow[]> {
         issued_by: u.issuance_id
           ? issuerByDoc.get(u.issuance_id) ?? null
           : null,
-        qr_data_url: await generateAssetUnitQrDataUrl(u.id).catch(() => ''),
+        qr_data_url: includeQr
+          ? await generateAssetUnitQrDataUrl(u.id).catch(() => '')
+          : '',
       }))
     )
-    if (unitRows.length > 0) {
+    if (includeQr && unitRows.length > 0) {
       const me = await prisma.profile
         .findUnique({ where: { id: userId }, select: { full_name: true } })
         .catch(() => null)
@@ -561,15 +569,47 @@ export async function getMyAssets(): Promise<MyAssetRow[]> {
   }
 }
 
+/**
+ * QR data URL for one tracked piece the signed-in employee holds. The
+ * Assigned page no longer ships a data URL for every unit in the bulk read;
+ * the "View QR" overlay calls this when it opens.
+ */
+export async function getMyAssetUnitQr(unitId: string): Promise<string> {
+  let userId = ''
+  try {
+    ;({ userId } = await requireEmployee())
+  } catch {
+    return ''
+  }
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(unitId)) {
+    return ''
+  }
+  try {
+    const unit = await prisma.assetUnit.findFirst({
+      where: { id: unitId, assigned_to: userId },
+      select: { id: true },
+    })
+    if (!unit) return ''
+    return await generateAssetUnitQrDataUrl(unit.id).catch(() => '')
+  } catch (e) {
+    console.error('[getMyAssetUnitQr]', e)
+    return ''
+  }
+}
+
 /** PAR / ICS documents issued to the signed-in employee, newest first. */
-export async function getMyDocs(): Promise<MyDocRow[]> {
+export async function getMyDocs(
+  opts: { limit?: number } = {}
+): Promise<MyDocRow[]> {
   let userId = ''
   try {
     ;({ userId } = await requireEmployee())
   } catch {
     return []
   }
-  const dk = cacheKey('employee:my-docs', { u: userId })
+  const rawLimit = Math.floor(Number(opts.limit))
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 100) : null
+  const dk = cacheKey('employee:my-docs', { u: userId, l: limit ?? 'all' })
   try {
     const hit = await cacheGet<MyDocRow[]>(dk)
     if (hit) return hit
@@ -580,6 +620,7 @@ export async function getMyDocs(): Promise<MyDocRow[]> {
     const docs = await prisma.issuanceRecord.findMany({
       where: { employee_id: userId },
       orderBy: { created_at: 'desc' },
+      ...(limit ? { take: limit } : {}),
       select: {
         id: true,
         doc_type: true,
@@ -618,6 +659,88 @@ export async function getMyDocs(): Promise<MyDocRow[]> {
   } catch (e) {
     console.error('[getMyDocs]', e)
     return []
+  }
+}
+
+/** Total PAR / ICS documents issued to the signed-in employee. */
+export async function getMyDocsCount(): Promise<number> {
+  let userId = ''
+  try {
+    ;({ userId } = await requireEmployee())
+  } catch {
+    return 0
+  }
+  const ck = cacheKey('employee:my-docs-count', { u: userId })
+  try {
+    const hit = await cacheGet<number>(ck)
+    if (typeof hit === 'number') return hit
+  } catch {
+    /* fall through to DB */
+  }
+  try {
+    const total = await prisma.issuanceRecord.count({ where: { employee_id: userId } })
+    await cacheSet(ck, total, 60).catch(() => {})
+    return total
+  } catch (e) {
+    console.error('[getMyDocsCount]', e)
+    return 0
+  }
+}
+
+export interface MyRequestSummary {
+  total: number
+  counts: {
+    pending: number
+    approved: number
+    completed: number
+    rejected: number
+  }
+  /** Newest rows only — enough for the dashboard preview. */
+  latest: RequestRow[]
+}
+
+/**
+ * Dashboard read for "My requests": one grouped count plus the newest few
+ * rows. Avoids loading the whole request window (with its profile/label/line
+ * joins) just to count statuses and render four preview rows.
+ */
+export async function getMyRequestSummary(limit = 4): Promise<MyRequestSummary> {
+  const empty: MyRequestSummary = {
+    total: 0,
+    counts: { pending: 0, approved: 0, completed: 0, rejected: 0 },
+    latest: [],
+  }
+  let userId = ''
+  try {
+    ;({ userId } = await requireEmployee())
+  } catch {
+    return empty
+  }
+  const rawLimit = Math.floor(Number(limit))
+  const take = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 20) : 4
+  try {
+    const { getRequestsPage } = await import('@/app/personnel/requests/actions')
+    const [page, grouped] = await Promise.all([
+      getRequestsPage({ employeeId: userId, page: 1, pageSize: take }),
+      prisma.$queryRaw<Array<{ status: string | null; count: bigint }>>`
+        SELECT status, COUNT(*)::bigint AS count
+        FROM requests
+        WHERE employee_id = ${userId}::uuid
+        GROUP BY status`,
+    ])
+    const counts = { pending: 0, approved: 0, completed: 0, rejected: 0 }
+    let total = 0
+    for (const row of grouped) {
+      const n = Number(row.count ?? 0)
+      total += n
+      if (row.status && row.status in counts) {
+        counts[row.status as keyof typeof counts] += n
+      }
+    }
+    return { total, counts, latest: page.rows }
+  } catch (e) {
+    console.error('[getMyRequestSummary]', e)
+    return empty
   }
 }
 

@@ -2,9 +2,20 @@
 
 import { cookies, headers } from 'next/headers'
 import { createClient } from '@/lib/supabase/server'
+import { createAdminClient } from '@/lib/supabase/admin'
 import prisma from '@/lib/prisma'
 import { writeAuditLog } from '@/lib/audit'
 import { withIdempotency } from '@/lib/idempotency'
+import { isMailerConfigured } from '@/lib/mailer'
+import { passwordPolicyError } from '@/lib/password-policy'
+import {
+  SIGNUP_CODE_LENGTH,
+  consumeSignupVerification,
+  findAuthUserByEmail,
+  findSignupVerificationUser,
+  issueSignupCode,
+  verifySignupCode,
+} from '@/lib/signup-verification'
 import { redirect, unstable_rethrow } from 'next/navigation'
 import type { LoginState, SignupState } from '@/types'
 import { OAUTH_PROVIDER, SIGNUP_ROLE_COOKIE, OAUTH_MODE_COOKIE, parseSignupRole, parseOAuthMode } from './oauth'
@@ -134,6 +145,7 @@ export async function login(
 ): Promise<LoginState> {
   const email = formData.get('email') as string
   const password = formData.get('password') as string
+  const remember = formData.get('remember') === 'on'
 
   if (!email || !password) {
     return { error: 'Email and password are required.' }
@@ -148,7 +160,8 @@ export async function login(
     // session), so it skips the idempotency-key table entirely — that table
     // costs 3 DB round-trips per login (claim + complete + stale reclaim)
     // for no benefit here. Writes (signup/verify) keep withIdempotency.
-    const supabase = await createClient()
+    // "Remember me" off → session cookies that die when the browser closes.
+    const supabase = await createClient({ persistSession: remember })
     let t0 = Date.now()
     const { data: signInData, error } = await supabase.auth.signInWithPassword({
       email,
@@ -162,7 +175,7 @@ export async function login(
       if ((error.message ?? '').toLowerCase().includes('email not confirmed')) {
         throw Object.assign(
           new Error(
-            'Please verify your email first — enter the 8-digit code we sent, then sign in.'
+            'Please verify your email first — enter the 6-digit code we sent, then sign in.'
           ),
           { needsVerification: true, email }
         )
@@ -208,6 +221,26 @@ export async function login(
 
     const role = profile.role
     const userId = user.id
+
+    // Mirror the "Remember me" choice in a long-lived flag cookie. Middleware
+    // uses it to keep refreshed auth cookies persistent (checked) or
+    // session-scoped (unchecked).
+    try {
+      const jar = await cookies()
+      if (remember) {
+        jar.set('pgso_persist', '1', {
+          path: '/',
+          maxAge: 400 * 24 * 60 * 60,
+          sameSite: 'lax',
+          secure: process.env.NODE_ENV === 'production',
+        })
+      } else {
+        jar.delete('pgso_persist')
+      }
+    } catch {
+      /* best-effort */
+    }
+
     try {
       if (process.env.PERF_TRACE === '1') {
         console.log(
@@ -258,16 +291,14 @@ export async function login(
 /**
  * Self-registration with Email + Password + OTP (Super Admin approval required).
  *
- * Uses the anon `signUp` (not admin.createUser) so Supabase sends the
- * verification OTP / confirmation link when "Confirm email" is enabled.
- * The profile is created PENDING — after email verification the user waits
- * for a Super Admin to approve (activate) the account before sign-in works.
- *
- * Returns `{ needsVerification: true }` when Supabase requires email
- * confirmation — the signup page then shows the 8-digit OTP step.
+ * The Supabase user is created unconfirmed through the Admin API, then a
+ * 6-digit code is generated server-side and emailed through the project's
+ * Gmail account (`GMAIL` + `APP_PASSWORD`). The profile is created PENDING —
+ * after the code is verified the user still waits for a Super Admin to
+ * approve (activate) the account before sign-in works.
  */
 export async function signup(_prevState: SignupState, formData: FormData): Promise<SignupState> {
-  const email = ((formData.get('email') as string) ?? '').trim()
+  const email = (((formData.get('email') as string) ?? '').trim().toLowerCase())
   const password = (formData.get('password') as string) ?? ''
   const full_name = ((formData.get('full_name') as string) ?? '').trim()
   const role = parseSignupRole(formData.get('role'))
@@ -275,104 +306,140 @@ export async function signup(_prevState: SignupState, formData: FormData): Promi
   if (!full_name || !email || !password) {
     return { error: 'Name, email, and password are required.' }
   }
-  if (password.length < 6) {
-    return { error: 'Password must be at least 6 characters.' }
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+    return { error: 'Enter a valid email address.' }
+  }
+  const passwordError = passwordPolicyError(password)
+  if (passwordError) {
+    return { error: passwordError }
+  }
+  if (!isMailerConfigured()) {
+    return {
+      error:
+        'Email verification is not configured. Add GMAIL and APP_PASSWORD to the environment, then try again.',
+    }
   }
 
   try {
-    const outcome = await withIdempotency(
+    await withIdempotency(
       formData.get('idempotencyKey') as string,
       'auth:signup',
       async () => {
-        const supabase = await createClient()
-        const base = await callbackOrigin()
-        const { data, error } = await supabase.auth.signUp({
+        const admin = createAdminClient()
+        let userId: string
+        let createdNow = false
+
+        const { data, error } = await admin.auth.admin.createUser({
           email,
           password,
-          options: {
-            data: { full_name, role },
-            emailRedirectTo: `${base}/auth/callback`,
-          },
+          email_confirm: false,
+          user_metadata: { full_name, role },
         })
 
         if (error || !data.user) {
-          throw new Error(error?.message || 'Signup failed')
+          const message = (error?.message ?? '').toLowerCase()
+          const alreadyExists =
+            message.includes('already') ||
+            message.includes('exists') ||
+            message.includes('registered')
+
+          if (!alreadyExists) {
+            throw new Error(error?.message || 'Signup failed.')
+          }
+
+          // Resume an interrupted signup (user created but never verified)
+          // instead of stranding the address. Confirmed accounts must sign in.
+          const existing = await findAuthUserByEmail(email)
+          if (!existing || existing.confirmed) {
+            throw new Error(
+              'An account with this email already exists. Sign in instead, or use a different email.'
+            )
+          }
+
+          userId = existing.id
+          const { error: updateError } = await admin.auth.admin.updateUserById(userId, {
+            password,
+            user_metadata: { full_name, role },
+          })
+          if (updateError) throw new Error(updateError.message)
+        } else {
+          userId = data.user.id
+          createdNow = true
         }
 
-        // Profile starts PENDING — verification (OTP/link) proves email
-        // ownership, then a Super Admin must approve before sign-in works.
-        // Prisma bypasses RLS, so this works even though the user has no
-        // session yet when confirmation is on.
         try {
           await prisma.profile.upsert({
-            where: { id: data.user.id },
+            where: { id: userId },
             update: { full_name, role, status: 'pending' },
-            create: {
-              id: data.user.id,
-              full_name,
-              role,
-              status: 'pending',
-            },
+            create: { id: userId, full_name, role, status: 'pending' },
             select: { id: true },
           })
         } catch {
+          if (createdNow) await admin.auth.admin.deleteUser(userId).catch(() => {})
           throw new Error('Failed to create profile. Please try again.')
         }
 
         try {
+          await issueSignupCode({ userId, email, fullName: full_name })
+        } catch (e) {
+          if (createdNow) {
+            // Roll back the half-made account so a retry starts clean.
+            await admin.auth.admin.deleteUser(userId).catch(() => {})
+            await prisma.profile.deleteMany({ where: { id: userId } }).catch(() => {})
+          }
+          throw e
+        }
+
+        try {
           await writeAuditLog({
-            userId: data.user.id,
+            userId,
             action: 'auth:signup',
             module: 'auth',
             details: {
-              purpose: 'Self-registration (email+OTP)',
-              summary: `Self-registered ${email} as ${role}, pending approval`,
+              purpose: 'Self-registration (email+code)',
+              summary: `Self-registered ${email} as ${role}, pending email verification`,
             },
           })
         } catch {
           // audit is best-effort
         }
 
-        return { userId: data.user.id, session: !!data.session }
+        return { userId }
       }
     )
 
-    const result = outcome.result as { userId: string; session: boolean }
-    if (!result.session) {
-      // Supabase requires email confirmation — show the OTP step.
-      return { needsVerification: true, email, role }
-    }
-    // Confirmation is off and Supabase already signed the user in — revoke
-    // it: pending accounts must wait for Super Admin approval.
-    try {
-      const supabase = await createClient()
-      await supabase.auth.signOut()
-    } catch {
-      /* best-effort */
-    }
-    return { needsApproval: true, email, role }
+    return { needsVerification: true, email, role }
   } catch (e) {
-    return { error: e instanceof Error ? e.message : 'Signup failed' }
+    return { error: e instanceof Error ? e.message : 'Signup failed.' }
   }
 }
 
 /**
- * Verifies the 8-digit signup OTP Supabase emailed after `signup`.
- * On success the email is confirmed and the profile is left PENDING — the
- * session is revoked and the client shows a "waiting for approval" panel
- * instead of redirecting to a dashboard.
+ * Verifies the 6-digit code emailed by `signup`. On success the Supabase email
+ * is confirmed and the profile is left PENDING — the client shows a
+ * "waiting for approval" panel instead of redirecting to a dashboard.
  */
 export async function verifySignupOtp(
   _prevState: SignupState,
   formData: FormData
 ): Promise<SignupState> {
-  const email = ((formData.get('email') as string) ?? '').trim()
+  const email = (((formData.get('email') as string) ?? '').trim().toLowerCase())
   const token = ((formData.get('token') as string) ?? '').trim().replace(/\s+/g, '')
-  const fullNameHint = ((formData.get('full_name') as string) ?? '').trim()
   const role = parseSignupRole(formData.get('role'))
 
   if (!email || !token) {
-    return { error: 'Email and 8-digit code are required.', needsVerification: true, email }
+    return {
+      error: `Email and ${SIGNUP_CODE_LENGTH}-digit code are required.`,
+      needsVerification: true,
+      email,
+    }
+  }
+  if (!/^\d{6}$/.test(token)) {
+    return {
+      error: `Enter the ${SIGNUP_CODE_LENGTH}-digit code from your email.`,
+      needsVerification: true,
+      email,
+    }
   }
 
   try {
@@ -380,37 +447,44 @@ export async function verifySignupOtp(
       formData.get('idempotencyKey') as string,
       'auth:verify-signup-otp',
       async () => {
-        const supabase = await createClient()
-        const { data, error } = await supabase.auth.verifyOtp({
-          email,
-          token,
-          type: 'signup',
+        const check = await verifySignupCode(email, token)
+        if (!check.ok) throw new Error(check.error)
+
+        const admin = createAdminClient()
+        const { error } = await admin.auth.admin.updateUserById(check.userId, {
+          email_confirm: true,
         })
-        if (error || !data.user) {
-          throw new Error(error?.message || 'Invalid or expired code. Request a new one.')
-        }
-        const user = data.user
+        if (error) throw new Error(error.message)
+
+        await consumeSignupVerification(check.verificationId)
+
+        const { data: userData } = await admin.auth.admin.getUserById(check.userId)
+        const metadata = userData?.user?.user_metadata ?? {}
         const fullName =
-          fullNameHint ||
-          ((user.user_metadata?.full_name as string | undefined)?.trim() ?? '') ||
+          ((metadata.full_name as string | undefined)?.trim() ?? '') ||
           email.split('@')[0] ||
           'User'
-        const metaRole = parseSignupRole(
-          (user.user_metadata?.role as string | undefined) ?? role
-        )
+        const metaRole = parseSignupRole((metadata.role as string | undefined) ?? role)
+
         try {
           await prisma.profile.upsert({
-            where: { id: user.id },
+            where: { id: check.userId },
             update: { full_name: fullName, role: metaRole, status: 'pending' },
-            create: { id: user.id, full_name: fullName, role: metaRole, status: 'pending' },
+            create: {
+              id: check.userId,
+              full_name: fullName,
+              role: metaRole,
+              status: 'pending',
+            },
             select: { id: true },
           })
         } catch {
           throw new Error('Email verified but profile setup failed. Try signing in.')
         }
+
         try {
           await writeAuditLog({
-            userId: user.id,
+            userId: check.userId,
             action: 'auth:signup_verified',
             module: 'auth',
             details: {
@@ -421,25 +495,16 @@ export async function verifySignupOtp(
         } catch {
           // best-effort
         }
-        return { role: metaRole, userId: user.id }
+
+        return { role: metaRole, userId: check.userId }
       }
     )
 
     const verifiedRole = (outcome.result as { role: string }).role
-    // Revoke the just-verified session: pending accounts must wait for
-    // Super Admin approval before they can sign in.
-    try {
-      const supabase = await createClient()
-      await supabase.auth.signOut()
-    } catch {
-      /* best-effort */
-    }
     return { needsApproval: true, email, role: verifiedRole }
   } catch (e) {
     unstable_rethrow(e)
-    const message = e instanceof Error ? e.message : 'Verification failed'
-    // A consumed/unknown token on an already-confirmed address can never
-    // succeed — point to sign-in instead of offering another code.
+    const message = e instanceof Error ? e.message : 'Verification failed.'
     if (isAlreadyVerifiedMessage(message)) {
       return { error: undefined, alreadyVerified: true, email }
     }
@@ -451,21 +516,24 @@ export async function verifySignupOtp(
   }
 }
 
-/** Re-sends the signup confirmation OTP to the given email. */
+/** Re-sends the signup verification code through Gmail. */
 export async function resendSignupOtp(
   _prevState: SignupState,
   formData: FormData
 ): Promise<SignupState> {
-  const email = ((formData.get('email') as string) ?? '').trim()
+  const email = (((formData.get('email') as string) ?? '').trim().toLowerCase())
   if (!email) return { error: 'Email is required.', needsVerification: true }
+
   try {
     await withIdempotency(
       formData.get('idempotencyKey') as string,
       'auth:resend-signup-otp',
       async () => {
-        const supabase = await createClient()
-        const { error } = await supabase.auth.resend({ type: 'signup', email })
-        if (error) throw new Error(error.message)
+        const userId = await findSignupVerificationUser(email)
+        if (!userId) {
+          throw new Error('No pending signup found for this email. Sign up again.')
+        }
+        await issueSignupCode({ userId, email })
         return { sent: true }
       }
     )
@@ -503,5 +571,11 @@ export async function logout() {
     /* best-effort */
   }
   await supabase.auth.signOut()
+  try {
+    const jar = await cookies()
+    jar.delete('pgso_persist')
+  } catch {
+    /* best-effort */
+  }
   redirect('/login')
 }

@@ -89,15 +89,24 @@ async function allocateFreshCodes(
 }
 
 /**
- * One unique account code per delivered item. Submitted codes are kept when
- * they match the format and are not already used; anything missing or stale
- * gets a fresh random AST/STK code.
+ * One code per delivered item.
+ *
+ * Stock deliveries: submitted codes are kept when they match the STK format
+ * and are not already used; anything missing or stale gets a fresh random
+ * code (the system owns stock codes).
+ *
+ * Asset deliveries: the account code is an optional manual entry. A provided
+ * code is kept as typed (trimmed/uppercased) and a blank stays blank — the
+ * system never generates an asset code behind the user's back. Duplicate or
+ * already-used values are rejected instead of silently replaced.
  */
 async function resolveItemCodes(
   kind: AccountCodeKind,
   submitted: Array<string | null | undefined>,
-  excludeDeliveryId?: string
+  excludeDeliveryId?: string,
+  opts: { manual?: boolean } = {}
 ): Promise<{ codes: string[] } | { error: string }> {
+  const manual = opts.manual === true
   try {
     const codes: string[] = []
     const claimed = new Set<string>()
@@ -105,12 +114,19 @@ async function resolveItemCodes(
 
     for (const raw of submitted) {
       const code = (raw ?? '').trim().toUpperCase()
-      if (isAccountCode(kind, code) && !claimed.has(code)) {
-        claimed.add(code)
-        codes.push(code)
-      } else {
+      const usable = manual ? code.length > 0 : isAccountCode(kind, code)
+      if (!usable) {
+        codes.push('')
+        if (!manual) missing.push(codes.length - 1)
+      } else if (claimed.has(code)) {
+        if (manual) {
+          return { error: `Account code "${code}" is used twice in this delivery.` }
+        }
         codes.push('')
         missing.push(codes.length - 1)
+      } else {
+        claimed.add(code)
+        codes.push(code)
       }
     }
 
@@ -140,6 +156,9 @@ async function resolveItemCodes(
       )
       for (let i = 0; i < codes.length; i += 1) {
         if (codes[i] && used.has(codes[i])) {
+          if (manual) {
+            return { error: `Account code "${codes[i]}" is already in use.` }
+          }
           codes[i] = ''
           missing.push(i)
         }
@@ -358,10 +377,14 @@ export async function logDelivery(
     item.unit = canonicalUnit
   }
 
-  // Every item gets its own AST/STK code; the delivery mirrors the first one.
+  // Stock lines get a system code each; asset lines keep the optional code the
+  // user typed (blank stays blank). The delivery mirrors the first line's code.
+  const kind = itemKind(deliveryKind as string)
   const resolvedCodes = await resolveItemCodes(
-    itemKind(deliveryKind as string),
-    parsedItems.map((item) => item.itemCode)
+    kind,
+    parsedItems.map((item) => item.itemCode),
+    undefined,
+    { manual: kind === 'asset' }
   )
   if ('error' in resolvedCodes) return { error: resolvedCodes.error }
   parsedItems.forEach((item, index) => {
@@ -409,13 +432,15 @@ export async function logDelivery(
             recipient_name: recipientNameCanon,
             asset_type: assetTypeCanon,
             stock_type: stockTypeCanon,
-            account_code: parsedItems[0]?.itemCode ?? null,
+            account_code: parsedItems[0]?.itemCode || null,
             account_title: accountTitleCanon,
             items: {
               create: parsedItems.map((item) => ({
                 item_name: item.description,
                 item_description: item.itemDescription || null,
-                item_code: item.itemCode,
+                // Optional asset codes stay NULL when blank (the column is
+                // unique — repeated empty strings would collide).
+                item_code: item.itemCode || null,
                 unit: item.unit,
                 quantity: item.quantity,
                 unit_cost: item.costRaw ? item.costRaw : null,
@@ -626,11 +651,14 @@ export async function updateDelivery(
     item.unit = canonicalUnit
   }
 
-  // Keep existing item codes when still valid; allocate codes for new lines.
+  // Stock lines keep valid codes / get new ones; asset lines keep the optional
+  // manual code the user typed (blank stays blank).
+  const kind = itemKind(deliveryKind as string)
   const resolvedCodes = await resolveItemCodes(
-    itemKind(deliveryKind as string),
+    kind,
     parsedItems.map((item) => item.itemCode),
-    deliveryId
+    deliveryId,
+    { manual: kind === 'asset' }
   )
   if ('error' in resolvedCodes) return { error: resolvedCodes.error }
   parsedItems.forEach((item, index) => {
@@ -673,7 +701,7 @@ export async function updateDelivery(
         where: { id: deliveryId, inspection_status: 'pending' },
         data: {
           delivery_kind: deliveryKind,
-          account_code: parsedItems[0]?.itemCode ?? null,
+          account_code: parsedItems[0]?.itemCode || null,
           account_title: accountTitleCanon,
           asset_type: assetTypeCanon,
           stock_type: stockTypeCanon,
@@ -696,7 +724,7 @@ export async function updateDelivery(
           delivery_id: deliveryId,
           item_name: item.description,
           item_description: item.itemDescription || null,
-          item_code: item.itemCode,
+          item_code: item.itemCode || null,
           unit: item.unit,
           quantity: item.quantity,
           unit_cost: item.costRaw ? item.costRaw : null,

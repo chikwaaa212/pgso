@@ -429,11 +429,12 @@ export default function PersonnelInspectionsPage() {
                                 Generating…
                               </span>
                             ) : null}
-                            {!readOnly && isPassed && !hasAir(d) && !pendingAir[d.delivery_id] ? (
+                            {canManage && isPassed && !hasAir(d) && !pendingAir[d.delivery_id] ? (
                               <IarDialog
                                 deliveryId={d.delivery_id}
                                 deliveryRef={d.delivery_ref}
                                 hasSavedInspection
+                                mine={d.mine === true}
                                 label="Generate AIR / IAR"
                                 triggerClassName={ROW_PRIMARY_CLASS}
                               />

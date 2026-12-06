@@ -129,10 +129,16 @@ function withServerTiming(res: NextResponse, steps: Array<{ name: string; ms: nu
   return res
 }
 
-export async function middleware(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   let supabaseResponse = NextResponse.next({
     request,
   })
+
+  // Set by the login action from the "Remember me" checkbox (1 = stay signed
+  // in after the browser closes). When absent, refreshed auth cookies are
+  // written as session cookies.
+  const persistSession = request.cookies.get('pgso_persist')?.value === '1'
+  const PERSIST_MAX_AGE = 400 * 24 * 60 * 60
 
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -150,7 +156,22 @@ export async function middleware(request: NextRequest) {
             request,
           })
           cookiesToSet.forEach(({ name, value, options }) => {
-            supabaseResponse.cookies.set(name, value, options)
+            // Never strip expiry from cookie *removals* (maxAge: 0).
+            if (!options || options.maxAge === 0) {
+              supabaseResponse.cookies.set(name, value, options)
+              return
+            }
+            if (persistSession) {
+              supabaseResponse.cookies.set(name, value, {
+                ...options,
+                maxAge: PERSIST_MAX_AGE,
+              })
+              return
+            }
+            const sessionOptions = { ...options }
+            delete sessionOptions.maxAge
+            delete sessionOptions.expires
+            supabaseResponse.cookies.set(name, value, sessionOptions)
           })
         },
       },

@@ -73,6 +73,7 @@ export function IarDialog({
   open: openProp,
   onOpenChange,
   defaults,
+  mine = false,
 }: {
   deliveryId: string;
   deliveryRef: string;
@@ -89,6 +90,8 @@ export function IarDialog({
   onOpenChange?: (open: boolean) => void;
   /** Header values pre-filled from the recorded inspection. */
   defaults?: IarDialogDefaults;
+  /** True when the signed-in user logged (and inspected) this delivery. */
+  mine?: boolean;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -115,8 +118,10 @@ export function IarDialog({
     defaults?.invoiceDate ?? new Date(today)
   );
 
-  // Super admins have read-only oversight of inspections.
-  if (portalFromPathname(pathname) === "super-admin") return null;
+  // Super admins keep read-only oversight of inspections, except for the
+  // deliveries they logged and inspected themselves — those follow the same
+  // inspection → IAR flow as personnel.
+  if (portalFromPathname(pathname) === "super-admin" && !mine) return null;
 
   // IAR No. and Invoice No. are assigned by the system on save.
   const canGenerate =

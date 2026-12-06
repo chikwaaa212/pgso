@@ -19,6 +19,7 @@ const NOTICES: Record<string, string> = {
   'oauth-error': 'Google sign-in failed. Try again or sign in with email.',
   verified: 'Email verified — sign in to continue.',
   'check-email': 'Account created — verify the code we emailed you, then wait for Super Admin approval.',
+  'password-reset': 'Password updated successfully — sign in with your new password.',
 }
 
 function LoginNotice() {
@@ -143,8 +144,11 @@ export default function LoginPage() {
 
           {state?.needsVerification && state?.email && (
             <p className={styles.notice} role="status">
-              Your email is not verified. Contact your administrator to activate
-              your account.
+              Your email isn&apos;t verified yet.{' '}
+              <Link href="/signup" className={styles.link}>
+                Request a new code
+              </Link>{' '}
+              with the same address, then sign in.
             </p>
           )}
 
@@ -158,6 +162,9 @@ export default function LoginPage() {
               <span className={styles.checkmark}>&#10003;</span>
               <span className={styles.rememberLabel}>Remember me</span>
             </label>
+            <Link href="/forgot-password" className={styles.forgotLink}>
+              Forgot password?
+            </Link>
           </div>
 
           <SubmitButton variant="primary" className={styles.submitButton} pendingLabel="Signing in…">

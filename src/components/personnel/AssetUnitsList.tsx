@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight, Loader2, QrCode, ScanLine } from "lucide-react";
-import { getAssetUnits, type AssetUnitRow } from "@/app/personnel/assets/actions";
+import { getAssetUnitQr, getAssetUnits, type AssetUnitRow } from "@/app/personnel/assets/actions";
 import { cn } from "@/lib/utils";
 import qr from "@/app/personnel/issues/qr-record.module.css";
 
@@ -82,6 +82,32 @@ export function AssetUnitsList({ recordId, fallbackQr, fallbackCode, className }
   }, [recordId]);
 
   const { units, error } = current;
+  const currentUnit =
+    units && units.length > 0
+      ? units[Math.min(unitIndex, units.length - 1)]
+      : null;
+
+  // The bulk reader no longer ships a QR for every piece; fetch the visible
+  // piece's tag once and remember it while the dialog stays open.
+  const [qrByUnit, setQrByUnit] = useState<Record<string, string>>({});
+  const currentQr = currentUnit
+    ? qrByUnit[currentUnit.id] ?? currentUnit.qr_data_url
+    : "";
+  useEffect(() => {
+    if (!currentUnit || currentQr) return;
+    let alive = true;
+    getAssetUnitQr(currentUnit.id)
+      .then((url) => {
+        if (!alive || !url) return;
+        setQrByUnit((prev) =>
+          prev[currentUnit.id] ? prev : { ...prev, [currentUnit.id]: url }
+        );
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [currentUnit, currentQr]);
 
   if (units === null) {
     return (
@@ -163,10 +189,10 @@ export function AssetUnitsList({ recordId, fallbackQr, fallbackCode, className }
       <div className={qr.body}>
         <div className={qr.qrPanel}>
           <div className={qr.qrFrame}>
-            {unit.qr_data_url ? (
+            {currentQr ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
-                src={unit.qr_data_url}
+                src={currentQr}
                 alt={`QR code for ${unit.item_code}`}
                 width={120}
                 height={120}

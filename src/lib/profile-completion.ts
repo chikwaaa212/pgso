@@ -27,14 +27,8 @@ export function needsProfileCompletion(
 ): boolean {
   if (!profile) return false
   if (!profile.profile_completed) return true
-  return !(
-    profile.first_name?.trim() &&
-    profile.last_name?.trim() &&
-    profile.employee_no?.trim() &&
-    profile.department?.trim() &&
-    profile.position?.trim() &&
-    profile.office?.trim()
-  )
+  // Only the name is mandatory; the rest of the profile is optional.
+  return !(profile.first_name?.trim() && profile.last_name?.trim())
 }
 
 export function composeFullName(input: {

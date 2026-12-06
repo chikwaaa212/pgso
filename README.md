@@ -110,7 +110,7 @@ PGSO-PSMS has three roles. Each role has its own portal, navigation, and data sc
 | Upload / analyse PPMP files | ✅ | ✅ | — |
 | Scan QR codes | ✅ | ✅ | Public scanner |
 
-> **Enforcement:** `middleware.ts` checks the authenticated Supabase user, loads the profile role/status (with a 60-second Redis cache), and redirects requests that cross role boundaries. Server actions additionally re-check ownership and role before writing.
+> **Enforcement:** `src/proxy.ts` (Next.js 16 proxy; previously `middleware.ts`) checks the authenticated Supabase user, loads the profile role/status (with a 60-second Redis cache), and redirects requests that cross role boundaries. Server actions additionally re-check ownership and role before writing.
 
 ### 2.2 Account states
 
@@ -365,7 +365,8 @@ Manage the reference data used throughout the system:
 | --- | --- |
 | `/` | Landing page; signed-in users are redirected to their dashboard |
 | `/login` | Email/password, OTP, and Google sign-in |
-| `/signup` | Self-registration (creates a `pending` account) |
+| `/signup` | Self-registration (email+code or Google; creates a `pending` account) |
+| `/forgot-password` | Password reset via emailed 6-digit code + new password |
 | `/info/[slug]` | Public help, policy, and informational articles |
 | `/scan` | Public QR scanner |
 | `/auth/callback` | Supabase OAuth/email callback |
@@ -961,7 +962,15 @@ NEXT_PUBLIC_SUPABASE_URL="https://<project>.supabase.co"
 NEXT_PUBLIC_SUPABASE_ANON_KEY="<anon-key>"
 SUPABASE_SERVICE_ROLE_KEY="<service-role-key>"
 NEXT_PUBLIC_APP_URL="http://localhost:3000"
+GMAIL="your.address@gmail.com"
+APP_PASSWORD="<16-character Google App Password>"
 ```
+
+`GMAIL` + `APP_PASSWORD` power the email/password sign-up flow: the app emails a
+6-digit verification code before the account waits for Super Admin approval.
+Generate an App Password at **Google Account → Security → 2-Step Verification →
+App passwords** (2-Step Verification must be on). Google sign-up keeps working
+without them.
 
 For a Supabase project, use the pooler host on port `6543` for `DATABASE_URL`
 (add `?pgbouncer=true`) and the session pooler on `5432` for `DIRECT_URL`
@@ -1045,6 +1054,10 @@ Open [http://localhost:3000](http://localhost:3000).
 | `SUPER_ADMIN_EMAIL` | — | Email used by `scripts/seed-super-admin.ts` |
 | `SUPER_ADMIN_PASSWORD` | — | Password for the bootstrap Super Admin (12+ characters) |
 | `SUPER_ADMIN_NAME` | — | Display name for the bootstrap Super Admin |
+| `GMAIL` | — | Gmail address used to send signup + password-reset codes (required for email sign-up/reset) |
+| `APP_PASSWORD` | — | Google App Password for `GMAIL` (required for email sign-up) |
+| `MAIL_FROM_NAME` | — | Display name on verification emails (defaults to `PGSO PSMS`) |
+| `SIGNUP_OTP_SECRET` | — | Extra HMAC secret for signup codes (defaults to the service-role key) |
 | `PERF_TRACE` | — | Set to `1` to emit `Server-Timing` headers and middleware timing logs |
 
 > **Never commit `.env`, `.env.local`, or service-role keys.** The `.gitignore` excludes local env files; keep it that way.
@@ -1171,7 +1184,7 @@ npm run build
 
 ```text
 .
-├── middleware.ts                  # Auth, status gating, role routing, Redis role cache
+├── src/proxy.ts                  # Auth, status gating, role routing, Redis role cache (Next 16 proxy)
 ├── prisma/
 │   └── schema.prisma              # Data model
 ├── public/                        # Static assets, official form templates
@@ -1211,7 +1224,7 @@ npm run build
 
 | Module | Responsibility |
 | --- | --- |
-| `middleware.ts` | Public routes, sign-in redirects, pending/inactive blocking, role guard, Redis cache |
+| `src/proxy.ts` | Public routes, sign-in redirects, pending/inactive blocking, role guard, Redis cache |
 | `src/lib/auth-guard.ts` | Server-side role assertions |
 | `src/lib/personnel-scope.ts` | “Can this personnel user see/write this record?” |
 | `src/lib/inspection-rules.ts` | `isPassedAllowed`, `remainingOf`, `toCumulative` |

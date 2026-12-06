@@ -631,7 +631,7 @@ function PersonnelRepairsContent() {
                 requests also create tickets here automatically.
               </p>
               <div className={stockStyles.emptyActions}>
-                <button
+                <Button
                   type="button"
                   className={ACTION_BTN}
                   onClick={() => {
@@ -641,7 +641,7 @@ function PersonnelRepairsContent() {
                 >
                   <Plus size={13} aria-hidden="true" />
                   Log the first repair
-                </button>
+                </Button>
               </div>
             </div>
           )

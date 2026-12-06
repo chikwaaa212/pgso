@@ -65,7 +65,7 @@ export default function EmployeeAssignedPage() {
   const { data: snapshot, loading } = useCachedAction(
     buildQueryKey({ module: "employee", resource: "assets" }),
     () =>
-      Promise.all([getMyAssets(), getMyAssetRequests()]).then(
+      Promise.all([getMyAssets({ includeQr: false }), getMyAssetRequests()]).then(
         ([assets, requests]) => ({ assets, requests })
       ),
     { staleTime: 30_000 }

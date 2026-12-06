@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { browseIssuance, browseIssuances } from "../../browse/actions";
+import { browseIssuance, browseRelatedIssuances } from "../../browse/actions";
 import { AdminToolbar } from "@/components/super-admin/BrowseTable";
 import { fmtDate } from "@/lib/format";
 import { issuanceDocLabel } from "@/lib/issuance-rules";
@@ -19,20 +19,13 @@ export default async function SuperAdminIssuanceReportPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const issuance = await browseIssuance(id);
+  const [issuance, others] = await Promise.all([
+    browseIssuance(id),
+    browseRelatedIssuances(id, 10),
+  ]);
   if (!issuance) notFound();
 
   const docTitle = issuanceDocLabel(issuance.doc_type);
-
-  const others = (await browseIssuances())
-    .filter(
-      (r) =>
-        r.id !== issuance.id &&
-        (r.employee_id === issuance.employee_id ||
-          (issuance.asset_id !== null && r.asset_id === issuance.asset_id) ||
-          (issuance.inventory_id !== null && r.inventory_id === issuance.inventory_id))
-    )
-    .slice(0, 10);
 
   return (
     <div className={receipt.page}>

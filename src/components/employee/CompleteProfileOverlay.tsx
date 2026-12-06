@@ -78,13 +78,9 @@ export function CompleteProfileOverlay({
     const errs: typeof fieldErrors = {};
     if (!form.firstName.trim()) errs.firstName = "First name is required.";
     if (!form.lastName.trim()) errs.lastName = "Last name is required.";
-    if (!form.employeeNo.trim()) errs.employeeNo = "Employee ID is required.";
-    if (!form.department.trim()) errs.department = "Department is required.";
-    if (!form.position.trim()) errs.position = "Position is required.";
-    if (!form.office.trim()) errs.office = "Office is required.";
     setFieldErrors(errs);
     if (Object.keys(errs).length > 0) {
-      setFormError("Please fill in all required fields.");
+      setFormError("Please enter your name to continue.");
       return;
     }
     start(async () => {
@@ -272,15 +268,13 @@ export function CompleteProfileOverlay({
               <div className={styles.grid}>
                 <div className={styles.field}>
                   <label htmlFor="complete-profile-employeeno" className={styles.label}>
-                    Employee ID no. <span className={styles.req} aria-hidden="true">*</span>
+                    Employee ID no.
                   </label>
                   <input
                     id="complete-profile-employeeno"
                     value={form.employeeNo}
                     onChange={set("employeeNo")}
                     disabled={pending}
-                    required
-                    aria-required="true"
                     placeholder="e.g. 2024-00123"
                     aria-describedby="complete-profile-employeeno-hint"
                     className={cn(styles.input, fieldErrors.employeeNo && styles.invalid)}
@@ -289,22 +283,20 @@ export function CompleteProfileOverlay({
                     <p className={styles.fieldError} role="alert">{fieldErrors.employeeNo}</p>
                   ) : (
                     <p id="complete-profile-employeeno-hint" className={styles.hint}>
-                      Official government ID — must be unique.
+                      Optional. Official government ID — must be unique.
                     </p>
                   )}
                 </div>
 
                 <div className={styles.field}>
                   <label htmlFor="complete-profile-position" className={styles.label}>
-                    Position <span className={styles.req} aria-hidden="true">*</span>
+                    Position
                   </label>
                   <input
                     id="complete-profile-position"
                     value={form.position}
                     onChange={set("position")}
                     disabled={pending}
-                    required
-                    aria-required="true"
                     placeholder="e.g. Admin Aide IV"
                     className={cn(styles.input, fieldErrors.position && styles.invalid)}
                   />
@@ -313,7 +305,7 @@ export function CompleteProfileOverlay({
 
                 <div className={styles.field}>
                   <label htmlFor="complete-profile-department" className={styles.label}>
-                    Department <span className={styles.req} aria-hidden="true">*</span>
+                    Department
                   </label>
                   {departments.length > 0 ? (
                     <div className={styles.selectWrap}>
@@ -322,11 +314,9 @@ export function CompleteProfileOverlay({
                         value={form.department}
                         onChange={set("department")}
                         disabled={pending}
-                        required
-                        aria-required="true"
                         className={cn(styles.input, styles.select, fieldErrors.department && styles.invalid)}
                       >
-                        <option value="" disabled>
+                        <option value="">
                           Select department…
                         </option>
                         {!deptInList && form.department && (
@@ -345,8 +335,6 @@ export function CompleteProfileOverlay({
                       value={form.department}
                       onChange={set("department")}
                       disabled={pending}
-                      required
-                      aria-required="true"
                       placeholder="e.g. General Services"
                       className={cn(styles.input, fieldErrors.department && styles.invalid)}
                     />
@@ -356,15 +344,13 @@ export function CompleteProfileOverlay({
 
                 <div className={styles.field}>
                   <label htmlFor="complete-profile-office" className={styles.label}>
-                    Office <span className={styles.req} aria-hidden="true">*</span>
+                    Office
                   </label>
                   <input
                     id="complete-profile-office"
                     value={form.office}
                     onChange={set("office")}
                     disabled={pending}
-                    required
-                    aria-required="true"
                     placeholder="e.g. PGSO – Supply Division"
                     className={cn(styles.input, fieldErrors.office && styles.invalid)}
                   />
@@ -383,7 +369,8 @@ export function CompleteProfileOverlay({
           <footer className={styles.footer}>
             <span className={styles.lockNote}>
               <Lock className={styles.lockIcon} aria-hidden="true" />
-              Required — this step can&apos;t be skipped.
+              Only your name is required — everything else is optional and can be
+              filled in later.
             </span>
             <button
               type="submit"

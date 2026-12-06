@@ -18,6 +18,7 @@ import { generateQrDataUrl } from '@/lib/qrcode'
 import { isTransferTo } from '@/lib/transfer-target'
 import { isDisposedAssetStatus } from '@/lib/asset-condition'
 import { getHeldAssetQuantities } from '@/lib/held-assets'
+import { resolveManualEmployee } from '@/lib/manual-employee'
 import {
   REQUEST_STATUSES,
   REQUEST_TYPES,
@@ -768,6 +769,12 @@ export interface CreateRequestLineInput {
 
 export interface CreateRequestInput {
   employeeId: string
+  /**
+   * Hand-typed requesting-employee name for someone with no account yet.
+   * Resolved to (or creates) a directory profile so the request has a stable
+   * employee id. Ignored when `employeeId` is set.
+   */
+  employeeName?: string
   requestType: string
   assetId?: string
   quantity?: number
@@ -854,7 +861,12 @@ export async function createRequest(
     })
   }
 
-  if (!employeeId) return { error: 'Select the requesting employee.' }
+  if (!employeeId) {
+    const manual = await resolveManualEmployee(input.employeeName ?? '', recipientId)
+    if (!manual)
+      return { error: 'Select the requesting employee, or type their name.' }
+    employeeId = manual.id
+  }
 
   // ── Resolve item lines ───────────────────────────────────────────────────
   // Every request type accepts multiple item lines. Legacy callers that send
