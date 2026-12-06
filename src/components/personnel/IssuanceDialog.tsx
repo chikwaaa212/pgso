@@ -51,6 +51,7 @@ import {
 import {
   ISSUANCE_THRESHOLD,
   formatPeso,
+  requiresRisCompanion,
   resolveIssuanceDocType,
   type IssuanceDocType,
 } from "@/lib/issuance-rules";
@@ -379,8 +380,8 @@ export function IssuanceEvaluateDialog({
     () => initialRows(request, presetAssetId, rowKindLock).length + 1
   );
   const [isForIssuance, setIsForIssuance] = useState(true);
-  /** Explicit operator choice; null = use the suggested document (stock → RIS,
-   *  otherwise the ₱50k total-value rule). Any of RIS/PAR/ICS may be pinned. */
+  /** Explicit operator choice; null = use the suggested PAR/ICS from the ₱50k
+   *  total-value rule. Every issuance also captures a companion RIS. */
   const [docTypeChoice, setDocTypeChoice] = useState<IssuanceDocType | null>(
     null
   );
@@ -390,6 +391,14 @@ export function IssuanceEvaluateDialog({
   const [division, setDivision] = useState("");
   const [fppCode, setFppCode] = useState("");
   const [office, setOffice] = useState("PGSO");
+  // Companion RIS (second document step) — every PAR/ICS needs one.
+  const [risNo, setRisNo] = useState("");
+  const [risNoTouched, setRisNoTouched] = useState(false);
+  const [risDate, setRisDate] = useState(today);
+  const [risDivision, setRisDivision] = useState("");
+  const [risFppCode, setRisFppCode] = useState("");
+  const [risOffice, setRisOffice] = useState("PGSO");
+  const [risPurpose, setRisPurpose] = useState("");
   const [docNo, setDocNo] = useState("");
   // True once the operator edits the number — stop overriding their value with
   // the system suggestion.
@@ -662,8 +671,8 @@ export function IssuanceEvaluateDialog({
   );
 
   const grandTotal = calcs.reduce((s, c) => s + c.lineTotal, 0);
-  // Suggested document: stock-only lines → RIS; otherwise the ₱50k total rule.
-  // The operator may override the suggestion with any RIS/PAR/ICS.
+  // Suggested document: the ₱50k total rule (ICS/PAR). Every issuance also
+  // captures a companion RIS in the next step.
   const headerDocType = resolveIssuanceDocType(
     calcs.map((c) => c.kind),
     grandTotal
@@ -688,6 +697,36 @@ export function IssuanceEvaluateDialog({
       cancelled = true;
     };
   }, [open, isForIssuance, docType, docNoTouched]);
+
+  /** PAR/ICS issuances must also capture a RIS before saving. */
+  const needsRisStep = isForIssuance && requiresRisCompanion(docType);
+
+  // Suggest the RIS number (separate RIS-YYYY-NNN series) once a PAR/ICS is
+  // picked. The operator may still type a pre-printed number.
+  useEffect(() => {
+    if (!open || !needsRisStep || risNoTouched) return;
+    let cancelled = false;
+    getSuggestedIssuanceDocNo("RIS")
+      .then((next) => {
+        if (!cancelled && next) setRisNo(next);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, needsRisStep, risNoTouched]);
+
+  // Prefill the RIS division from the receiving employee's office; the
+  // operator can always edit it on the RIS step.
+  useEffect(() => {
+    if (!open) return;
+    /* eslint-disable react-hooks/set-state-in-effect -- prefill on load */
+    setRisDivision((cur) => cur || selectedEmployee?.office?.trim() || "");
+    setRisPurpose((cur) => cur || purpose.trim());
+    /* eslint-enable react-hooks/set-state-in-effect */
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, selectedEmployee?.office]);
+
   /** True once at least one line has a selected item (drives live totals). */
   const hasPickedItems = calcs.some((c) => c.picked !== null);
 
@@ -739,6 +778,21 @@ export function IssuanceEvaluateDialog({
   const hasRecipient =
     employeeId !== "" || (manualRecipient && manualRecipientName.trim() !== "");
 
+  const risFieldsValid =
+    !needsRisStep ||
+    (risDate !== "" && risDivision.trim() !== "" && risFppCode.trim() !== "");
+
+  const risPayload = needsRisStep
+    ? {
+        risNo: risNo.trim(),
+        risDate,
+        risDivision: risDivision.trim(),
+        risFppCode: risFppCode.trim(),
+        risOffice: risOffice.trim(),
+        risPurpose: risPurpose.trim() || purpose.trim(),
+      }
+    : {};
+
   const canSubmit =
     hasRecipient &&
     (isForIssuance
@@ -747,6 +801,7 @@ export function IssuanceEvaluateDialog({
           (division.trim() !== "" && fppCode.trim() !== "")) &&
         docDate !== "" &&
         fromName.trim() !== "" &&
+        risFieldsValid &&
         rowsValid &&
         (mode === "direct" || remarks.trim() !== "")
       : mode === "direct" || remarks.trim() !== "");
@@ -771,7 +826,9 @@ export function IssuanceEvaluateDialog({
     "Receiving",
     "Items",
     "Document",
-    ...(isForIssuance ? ["Accountability"] : []),
+    ...(isForIssuance
+      ? ["Accountability", ...(needsRisStep ? ["RIS"] : [])]
+      : []),
     ...(mode === "approve-request" ? ["Evaluation"] : []),
   ];
   /** No accountability sheet is needed when the item simply stays in stock. */
@@ -794,7 +851,9 @@ export function IssuanceEvaluateDialog({
                 (division.trim() !== "" && fppCode.trim() !== "")) &&
               docDate !== "" &&
               fromName.trim() !== ""
-            : true;
+            : currentStep === 5 && needsRisStep
+              ? risFieldsValid
+              : true;
 
   const stepHint =
     currentStep === 1
@@ -829,7 +888,11 @@ export function IssuanceEvaluateDialog({
               ? stepReady
                 ? footerHint
                 : "Fill the required document fields to continue."
-              : footerHint;
+              : currentStep === 5 && needsRisStep
+                ? risFieldsValid
+                  ? "RIS ready — finish the issuance."
+                  : "Fill the RIS Division and FPP Code to continue."
+                : footerHint;
 
   function goNext() {
     if (!stepReady) return;
@@ -961,6 +1024,7 @@ export function IssuanceEvaluateDialog({
             toName: employeeName,
             toPosition: displayedToPosition.trim(),
             toDate: receivedDate,
+            ...risPayload,
           },
           remarks
         );
@@ -1045,6 +1109,7 @@ export function IssuanceEvaluateDialog({
         toName: employeeName,
         toPosition: displayedToPosition.trim(),
         toDate: receivedDate,
+        ...risPayload,
       };
       const res = await createDirectIssuance(input);
       if (!res.success) {
@@ -1495,9 +1560,7 @@ export function IssuanceEvaluateDialog({
               icon={<ClipboardCheck size={12} aria-hidden="true" />}
               title="Which document"
               hint={
-                headerDocType === "RIS"
-                  ? "Stock is usually issued on a Requisition and Issue Slip (RIS). You can still choose PAR or ICS for this issuance."
-                  : `Assets use a PAR above ₱${ISSUANCE_THRESHOLD.toLocaleString()} and an ICS at or below it. You can still choose RIS if this issuance needs one.`
+                `The system suggests ${headerDocType} from the total. Every issuance is saved with a Requisition and Issue Slip (RIS) as well.`
               }
             />
             <div className="mt-3 grid gap-4 lg:grid-cols-12">
@@ -1547,8 +1610,8 @@ export function IssuanceEvaluateDialog({
                         </strong>
                       </p>
                     </div>
-                    <div className="mt-2 grid gap-2 sm:grid-cols-3">
-                      {(["RIS", "ICS", "PAR"] as const).map((t) => {
+                    <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                      {(["ICS", "PAR"] as const).map((t) => {
                         const active = docType === t;
                         return (
                           <button
@@ -1576,18 +1639,14 @@ export function IssuanceEvaluateDialog({
                               ) : null}
                             </span>
                             <span className="mt-0.5 block text-[11px] leading-snug text-navy-500">
-                              {t === "RIS"
-                                ? "Requisition and Issue Slip"
-                                : t === "PAR"
-                                  ? "Property Acknowledgement Receipt"
-                                  : "Inventory Custodian Slip"}
+                              {t === "PAR"
+                                ? "Property Acknowledgement Receipt"
+                                : "Inventory Custodian Slip"}
                             </span>
                             <span className="mt-1 block text-[10px] leading-snug text-navy-400">
-                              {t === "RIS"
-                                ? "Stock / consumable issuance"
-                                : t === "PAR"
-                                  ? `Assets above ₱${ISSUANCE_THRESHOLD.toLocaleString()}`
-                                  : `Assets at or below ₱${ISSUANCE_THRESHOLD.toLocaleString()}`}
+                              {t === "PAR"
+                                ? `Above ₱${ISSUANCE_THRESHOLD.toLocaleString()}`
+                                : `At or below ₱${ISSUANCE_THRESHOLD.toLocaleString()}`}
                             </span>
                           </button>
                         );
@@ -2071,6 +2130,91 @@ export function IssuanceEvaluateDialog({
                     onChange={(d) => setIssuedDate(d ? formatLocalDate(d) : "")}
                     placeholder="Pick a date"
                     className="w-full whitespace-nowrap"
+                  />
+                </Field>
+              </div>
+            </section>
+          ) : null}
+
+          {/* Step 5 — companion RIS. Every PAR/ICS issuance also records one. */}
+          {needsRisStep && currentStep === 5 ? (
+            <section className="rounded-xl border border-navy-100 bg-white p-4 shadow-[0_1px_2px_rgba(16,24,40,0.05)]">
+              <SectionHead
+                step={5}
+                icon={<ClipboardCheck size={12} aria-hidden="true" />}
+                title="Requisition and Issue Slip (RIS)"
+                hint={`Every ${docType} issuance also needs a filled RIS. It prints as its own sheet and is saved with this issuance.`}
+              />
+              <div className="mt-3 grid gap-3 md:grid-cols-6 xl:grid-cols-12">
+                <Field
+                  label="RIS No."
+                  className="md:col-span-3 xl:col-span-4"
+                  hint="Assigned automatically if left blank. Edit only to match a pre-printed form."
+                >
+                  <Input
+                    className="w-full"
+                    value={risNo}
+                    onChange={(e) => {
+                      setRisNo(e.target.value);
+                      setRisNoTouched(true);
+                    }}
+                    placeholder={`e.g. RIS-${now.getFullYear()}-001`}
+                  />
+                </Field>
+                <Field
+                  label="RIS date"
+                  required
+                  className="md:col-span-3 xl:col-span-4"
+                >
+                  <DatePicker
+                    value={parseLocalDate(risDate)}
+                    onChange={(d) => setRisDate(d ? formatLocalDate(d) : "")}
+                    placeholder="Pick a date"
+                    className="w-full whitespace-nowrap"
+                  />
+                </Field>
+                <Field
+                  label="Division"
+                  required
+                  className="md:col-span-3 xl:col-span-4"
+                >
+                  <Input
+                    className="w-full"
+                    value={risDivision}
+                    onChange={(e) => setRisDivision(e.target.value)}
+                    placeholder="e.g. Provincial General Services Office"
+                  />
+                </Field>
+                <Field
+                  label="FPP Code"
+                  required
+                  className="md:col-span-3 xl:col-span-4"
+                >
+                  <Input
+                    className="w-full"
+                    value={risFppCode}
+                    onChange={(e) => setRisFppCode(e.target.value)}
+                    placeholder="e.g. 1-01-02-010"
+                  />
+                </Field>
+                <Field label="Office" className="md:col-span-3 xl:col-span-4">
+                  <Input
+                    className="w-full"
+                    value={risOffice}
+                    onChange={(e) => setRisOffice(e.target.value)}
+                    placeholder="PGSO"
+                  />
+                </Field>
+                <Field
+                  label="RIS purpose"
+                  className="md:col-span-6 xl:col-span-12"
+                  hint="Prints on the RIS Purpose line. Defaults to the accountability note when left blank."
+                >
+                  <Input
+                    className="w-full"
+                    value={risPurpose}
+                    onChange={(e) => setRisPurpose(e.target.value)}
+                    placeholder="Purpose of this requisition"
                   />
                 </Field>
               </div>

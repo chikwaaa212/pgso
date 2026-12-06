@@ -501,7 +501,7 @@ Use this as a demo script or a smoke test. Each item should pass on a clean data
 | [`SYSTEM-OBJECTIVES-GUIDE.md`](SYSTEM-OBJECTIVES-GUIDE.md) | Where each of the six objectives lives in the menus, routes, and roles. |
 | [`README.md`](../README.md) §5 | Full end-to-end workflows, status reference, business rules. |
 | [`assessments/OBJECTIVES-ASSESSMENT.md`](assessments/OBJECTIVES-ASSESSMENT.md) | Objective-by-objective verdict and evidence. |
-| [`assessments/SCOPE-AND-LIMITATIONS-VERIFICATION.md`](assessments/SCOPE-AND-LIMITATIONS-VERIFICATION.md) | Honest boundaries: what is not implemented (for example, no standalone RIS, no document approval lifecycle). |
+| [`assessments/SCOPE-AND-LIMITATIONS-VERIFICATION.md`](assessments/SCOPE-AND-LIMITATIONS-VERIFICATION.md) | Honest boundaries: what is not implemented (for example, no electronic requisition approval lifecycle, no document approval lifecycle). |
 | [`plans/OBJECTIVE-4-DESCRIPTIVE-ANALYTICS-PLAN.md`](plans/OBJECTIVE-4-DESCRIPTIVE-ANALYTICS-PLAN.md) | Reports workspace, aging, quarterly issuance, conditions. |
 | [`plans/OBJECTIVE-5-PRESCRIPTIVE-ANALYTICS-PLAN.md`](plans/OBJECTIVE-5-PRESCRIPTIVE-ANALYTICS-PLAN.md) | Recommendations and PPMP suggestions. |
 | [`plans/OBJECTIVE-6-QR-SCANNING-PLAN.md`](plans/OBJECTIVE-6-QR-SCANNING-PLAN.md) | Scan-to-action and prefill. |

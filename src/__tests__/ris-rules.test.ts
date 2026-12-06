@@ -6,6 +6,7 @@ import {
   issuanceDocSlug,
   resolveDocType,
   resolveIssuanceDocType,
+  requiresRisCompanion,
 } from "../lib/issuance-rules";
 
 describe("issuance document rules", () => {
@@ -18,11 +19,15 @@ describe("issuance document rules", () => {
     );
   });
 
-  it("stock-only lines always use a RIS, whatever the value", () => {
-    assert.strictEqual(resolveIssuanceDocType(["stock"], 0), "RIS");
+  it("stock-only lines follow the same PAR/ICS threshold", () => {
+    assert.strictEqual(resolveIssuanceDocType(["stock"], 0), "ICS");
     assert.strictEqual(
       resolveIssuanceDocType(["stock", "stock"], 999_999),
-      "RIS"
+      "PAR"
+    );
+    assert.strictEqual(
+      resolveIssuanceDocType(["stock"], ISSUANCE_THRESHOLD),
+      "ICS"
     );
   });
 
@@ -33,6 +38,13 @@ describe("issuance document rules", () => {
     );
     assert.strictEqual(resolveIssuanceDocType([null], 10), "ICS");
     assert.strictEqual(resolveIssuanceDocType([], 10), "ICS");
+  });
+
+  it("every asset issuance also requires a companion RIS", () => {
+    assert.strictEqual(requiresRisCompanion("PAR"), true);
+    assert.strictEqual(requiresRisCompanion("ICS"), true);
+    assert.strictEqual(requiresRisCompanion("RIS"), false);
+    assert.strictEqual(requiresRisCompanion("IAR"), false);
   });
 
   it("labels and download slugs cover PAR, ICS and RIS", () => {

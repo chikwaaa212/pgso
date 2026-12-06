@@ -21,18 +21,26 @@ export type AccountabilityDocType = "PAR" | "ICS";
 export type IssuanceDocType = AccountabilityDocType | "RIS";
 
 /**
- * Pick the document for a set of issuance lines.
+ * Pick the accountability document for a set of issuance lines.
  *
- * Stock-only issuances always use a Requisition and Issue Slip (RIS); the
- * ₱50,000 PAR/ICS threshold applies only to asset issuances. Mixed or
- * asset-only lines keep the existing value rule.
+ * Every issuance produces a PAR/ICS by the ₱50,000 rule and carries a
+ * companion RIS (see `requiresRisCompanion`). The `kinds` argument is kept for
+ * callers that still pass the line pools, but stock lines no longer pick RIS
+ * as their primary document.
  */
 export function resolveIssuanceDocType(
-  kinds: ReadonlyArray<"asset" | "stock" | null | undefined>,
+  _kinds: ReadonlyArray<"asset" | "stock" | null | undefined>,
   totalAmount: number | null | undefined
 ): IssuanceDocType {
-  if (kinds.length > 0 && kinds.every((k) => k === "stock")) return "RIS";
   return resolveDocType(totalAmount);
+}
+
+/**
+ * Every asset issuance (PAR/ICS) must also carry a filled Requisition and
+ * Issue Slip. A RIS issuance is already the RIS, so it needs no companion.
+ */
+export function requiresRisCompanion(docType: string): boolean {
+  return docType === "PAR" || docType === "ICS";
 }
 
 /** > ₱50,000 → PAR, ≤ ₱50,000 → ICS. */

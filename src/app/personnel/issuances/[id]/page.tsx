@@ -136,6 +136,10 @@ export default async function IssuanceReportPage({
             issuanceId={issuance.id}
             docType={issuance.doc_type}
             imageUrl={issuance.image_url}
+            risNo={
+              (issuance.issuance_data as Record<string, string> | null)?.risNo ??
+              null
+            }
           />
         </header>
 

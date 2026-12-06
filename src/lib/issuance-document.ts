@@ -94,6 +94,16 @@ interface DocumentLines {
   division?: string;
   fppCode?: string;
   office?: string;
+  /**
+   * Companion RIS captured on the same record as a PAR/ICS. These override the
+   * primary document's header fields so changing the RIS never edits the PAR.
+   */
+  risNo?: string;
+  risDate?: string;
+  risDivision?: string;
+  risFppCode?: string;
+  risOffice?: string;
+  risPurpose?: string;
   /** PAR header / supplier-block values printed on the official sheet. */
   lgu?: string;
   supplier?: string;
@@ -265,7 +275,13 @@ export function buildRisInput(r: IssuanceDocData): RisExcelInput {
         },
       ];
 
-  const docDate = fmtDocDate(r.doc_date);
+  // A companion RIS stores its own number/header on the PAR/ICS record so the
+  // two sheets can be filled independently. Genuine RIS issuances fall back to
+  // the record's own columns.
+  const risNo = val(d.risNo as string | null | undefined) || val(r.doc_no);
+  const docDate = fmtDocDate(
+    val(d.risDate as string | null | undefined) || r.doc_date
+  );
   const employeeName = val(d.toName as string | null | undefined) || r.employee_name;
   const employeePosition = val(d.toPosition as string | null | undefined);
   const issuedName = val(d.fromName as string | null | undefined);
@@ -277,13 +293,21 @@ export function buildRisInput(r: IssuanceDocData): RisExcelInput {
       val(d.lgu as string | null | undefined) ||
       "PROVINCE OF DAVAO ORIENTAL",
     fund: val(d.fundCluster as string | null | undefined),
-    division: val(d.division as string | null | undefined),
-    fppCode: val(d.fppCode as string | null | undefined),
-    office: val(d.office as string | null | undefined) || "PGSO",
-    risNo: val(r.doc_no),
+    division:
+      val(d.risDivision as string | null | undefined) ||
+      val(d.division as string | null | undefined),
+    fppCode:
+      val(d.risFppCode as string | null | undefined) ||
+      val(d.fppCode as string | null | undefined),
+    office:
+      val(d.risOffice as string | null | undefined) ||
+      val(d.office as string | null | undefined) ||
+      "PGSO",
+    risNo,
     date: docDate,
     items,
-    purpose: val(d.purpose),
+    purpose:
+      val(d.risPurpose as string | null | undefined) || val(d.purpose),
     requestedByName: employeeName,
     requestedByDesignation: employeePosition,
     requestedByDate: fmtDocDate(
@@ -354,4 +378,32 @@ export async function buildIssuanceWorkbook(r: IssuanceDocData) {
     };
   }
   throw new Error(`Unsupported issuance document type: ${r.doc_type}`);
+}
+
+/**
+ * Build the companion RIS saved alongside a PAR/ICS issuance. The RIS number
+ * lives in `issuance_data.risNo`; a record without one has no RIS to print.
+ */
+export async function buildCompanionRisWorkbook(r: IssuanceDocData) {
+  const d = (r.issuance_data ?? {}) as Record<string, unknown>;
+  if (typeof d.risNo !== "string" || !d.risNo.trim()) {
+    throw new Error("This issuance has no companion RIS.");
+  }
+  const input = buildRisInput(r);
+  const wb = await buildRisWorkbook(input);
+  const raw = await wb.xlsx.writeBuffer();
+  return {
+    docType: "RIS" as const,
+    buffer: Buffer.from(raw as ArrayBuffer),
+    baseName: issuanceFileBase({
+      id: r.id,
+      doc_no: String(d.risNo),
+      doc_type: "RIS",
+    }),
+    signature: JSON.stringify({
+      docType: "RIS",
+      layout: PDF_LAYOUT_VERSION,
+      input,
+    }),
+  };
 }

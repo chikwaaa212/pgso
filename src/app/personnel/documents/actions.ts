@@ -255,7 +255,13 @@ export async function getDocumentsTabPage(
     }
     case 'ris': {
       const { getIssuancesPage } = await import('../issuances/actions')
-      const r = await getIssuancesPage({ page, pageSize, q, docType: 'RIS' })
+      const r = await getIssuancesPage({
+        page,
+        pageSize,
+        q,
+        docType: 'RIS',
+        includeCompanionRis: true,
+      })
       return passthrough(r)
     }
   }
@@ -341,10 +347,16 @@ export async function getDocumentsCounts(): Promise<Record<DocumentsTab, number>
             try {
               const r = all
                 ? await prisma.$queryRaw<Array<{ count: bigint }>>`
-                    SELECT COUNT(*)::bigint AS count FROM issuance_records WHERE doc_type = 'RIS'`
+                    SELECT COUNT(*)::bigint AS count FROM issuance_records
+                    WHERE doc_type = 'RIS'
+                       OR (doc_type IN ('PAR', 'ICS')
+                           AND COALESCE(issuance_data->>'risNo', '') <> '')`
                 : await prisma.$queryRaw<Array<{ count: bigint }>>`
                     SELECT COUNT(*)::bigint AS count FROM issuance_records
-                    WHERE doc_type = 'RIS' AND created_by = ${me}::uuid`
+                    WHERE created_by = ${me}::uuid
+                      AND (doc_type = 'RIS'
+                        OR (doc_type IN ('PAR', 'ICS')
+                            AND COALESCE(issuance_data->>'risNo', '') <> ''))`
               return Number(r[0]?.count ?? 0)
             } catch {
               return 0

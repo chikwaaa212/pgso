@@ -563,6 +563,16 @@ export default async function EmployeeDashboard() {
                     >
                       <Download size={14} aria-hidden="true" />
                     </a>
+                    {doc.ris_no ? (
+                      <a
+                        href={`/api/employee/issuances/${doc.id}/ris-xlsx`}
+                        className={styles.docDownload}
+                        aria-label={`Download RIS ${doc.ris_no}`}
+                        title={`Download RIS ${doc.ris_no}`}
+                      >
+                        <span className={styles.docType}>RIS</span>
+                      </a>
+                    ) : null}
                   </li>
                 ))}
               </ul>

@@ -3,7 +3,7 @@ import { denyIssuanceDownload } from "../guard";
 import { createClient } from "@/lib/supabase/server";
 import prisma from "@/lib/prisma";
 import { PERSONNEL_API_ROLES, isUuid, resolveApiAccess } from "@/lib/api-guard";
-import { buildIssuanceWorkbook } from "@/lib/issuance-document";
+import { buildIssuanceWorkbook, buildCompanionRisWorkbook } from "@/lib/issuance-document";
 import {
   PdfUnavailableError,
   convertXlsxToPdf,
@@ -57,9 +57,19 @@ export async function GET(
   const denied = await denyIssuanceDownload(r.employee_id);
   if (denied) return denied;
 
+  // `?doc=ris` prints the companion Risk saved on a PAR/ICS record (the RIS
+  // second step). Genuine RIS records print their own form without the param.
+  const wantsRis = new URL(req.url).searchParams.get("doc") === "ris";
+  const risNo = (r.issuance_data as Record<string, string> | null)?.risNo?.trim();
+  if (wantsRis && !risNo) {
+    return new Response("This issuance has no RIS.", { status: 404 });
+  }
+
   let workbook: Awaited<ReturnType<typeof buildIssuanceWorkbook>>;
   try {
-    workbook = await buildIssuanceWorkbook(r);
+    workbook = wantsRis
+      ? await buildCompanionRisWorkbook(r)
+      : await buildIssuanceWorkbook(r);
   } catch (e) {
     console.error("[issuance-pdf] build failed", e);
     return new Response("Could not build this document.", {

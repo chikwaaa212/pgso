@@ -1,6 +1,6 @@
 import { getMyIssuanceDetail } from "@/app/employee/actions";
 import { requireEmployee } from "@/lib/auth-guard";
-import { buildIssuanceWorkbook } from "@/lib/issuance-document";
+import { buildIssuanceWorkbook, buildCompanionRisWorkbook } from "@/lib/issuance-document";
 import { PdfUnavailableError, convertXlsxToPdf } from "@/lib/xlsx-to-pdf";
 import { etagForText, notModified } from "@/lib/etag";
 
@@ -36,7 +36,14 @@ export async function GET(
 
   let workbook: Awaited<ReturnType<typeof buildIssuanceWorkbook>>;
   try {
-    workbook = await buildIssuanceWorkbook(r);
+    const wantsRis = new URL(req.url).searchParams.get("doc") === "ris";
+    const risNo = (r.issuance_data as Record<string, string> | null)?.risNo?.trim();
+    if (wantsRis && !risNo) {
+      return new Response("This issuance has no RIS.", { status: 404 });
+    }
+    workbook = wantsRis
+      ? await buildCompanionRisWorkbook(r)
+      : await buildIssuanceWorkbook(r);
   } catch (e) {
     console.error("[employee-issuance-pdf] build failed", e);
     return new Response("Could not build this document.", {

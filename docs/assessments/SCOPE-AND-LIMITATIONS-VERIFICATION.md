@@ -31,12 +31,12 @@ This is a code-level audit, not a demo walkthrough. Where a claim is only true i
 | # | Scope claim | Verdict |
 | --- | --- | --- |
 | 1 | System starts once procured items are delivered and received | **Achieved** |
-| 2 | Manages delivery receiving, inspection, inventory recording, asset assignment, repair monitoring, document processing | **Achieved** (RIS is handled as an electronic request, not a generated RIS form) |
+| 2 | Manages delivery receiving, inspection, inventory recording, asset assignment, repair monitoring, document processing | **Achieved** (RIS is generated for stock issuances and as a companion to every PAR/ICS) |
 | 3 | Operational monitoring: transaction progress, document status (pending/approved/released), workflow steps, delays | **Partially achieved** — progress and workflow exist; document approval status and delay analytics do not |
 | 4 | Asset assignment, condition, location, maintenance history, responsible personnel | **Achieved** |
 | 5 | Employees view assigned/archived assets, request transfers, request new assets/supplies, monitor status | **Achieved — with a narrower meaning** — assigned assets and requests exist; there is no archived-assets view |
 | 6 | QR codes for identification, tracking, inventory checking, monitoring | **Achieved — with a narrower meaning** — QR lookup works; QR does not run a physical stock-count session |
-| 7 | Upload/store asset images and RIS, AIR, PAR, ICS documents | **Achieved — with a narrower meaning** — AIR/PAR/ICS are generated and attachable; RIS is not a generated form |
+| 7 | Upload/store asset images and RIS, AIR, PAR, ICS documents | **Achieved** — AIR/PAR/ICS/RIS are generated, and asset images or signed scans can be attached |
 | 8 | Descriptive analytics: inventory status, low stock, delayed transactions, workflow status, repairs, asset conditions, monthly/quarterly issuance | **Achieved — with a narrower meaning** — everything except **delayed-transaction** analytics |
 | 9 | Prescriptive analytics: replenish low stock, repair/dispose damaged assets, reassign underutilized assets, suggest quarterly PPMP quantities | **Partially achieved** — low-stock replenishment and PPMP quantity/cost advice exist; repair/dispose and reassignment advice do not |
 | 10 | Centralized encoding and updating of existing and new assets | **Achieved** |
@@ -84,7 +84,7 @@ Evidence:
 - `src/lib/stock.ts` lines 21–165: transactional stocking with idempotent remainder handling.
 - `src/app/api/personnel/inspections/[id]/air-xlsx/route.ts` and `par-xlsx` / `ics-xlsx` routes: server-generated Excel exports.
 
-**Boundary to state honestly:** RIS is *not* generated as a standalone form. A supply requisition is represented by the electronic **Request** workflow (`request_type: stock_replenishment`), and the accountability forms actually produced by the system are **AIR/IAR, PAR, and ICS**. If the scope requires a printable RIS, it is not implemented as a document type.
+**Boundary to state honestly:** the system generates RIS alongside PAR/ICS. Every issuance records a companion RIS (number, Division, FPP Code, Office, Purpose) that prints and exports on the official template — stock and consumable issuances included. A supply requisition is still represented by the electronic **Request** workflow (`request_type: stock_replenishment`).
 
 ---
 
@@ -183,7 +183,7 @@ Evidence:
 - `src/app/api/personnel/inspections/[id]/air-xlsx/route.ts`, `src/app/api/personnel/issuances/[id]/par-xlsx/route.ts`, `ics-xlsx/route.ts`.
 - `prisma/schema.prisma` — `Inspection.iar_image_url`, `IssuanceRecord.image_url`, `IarRecord.iar_image_url`.
 
-**Boundary:** RIS is not a generated or stored document type. The physical RIS process is represented by requests and issuance records; there is no RIS template, RIS number series, or RIS export. The `Document` table exists but is barely populated in current flows (used mainly for inspection photos), so "document storage" is implemented through record-level attachment URLs rather than a general document-management vault.
+**Boundary:** RIS is a generated and stored document. Every issuance uses the ₱50k rule for its PAR/ICS and carries a companion RIS (`issuance_data.risNo`) with the same print/Excel export and its own number series. The `Document` table exists but is barely populated in current flows (used mainly for inspection photos), so "document storage" is implemented through record-level attachment URLs rather than a general document-management vault.
 
 ---
 
@@ -306,7 +306,7 @@ These are the honest limitations implied by the code:
 2. **No document approval lifecycle.** Document status (pending/approved/released) is not an active workflow; only requests, inspections, and repairs have enforced statuses.
 3. **No delay or SLA analytics.** Pending counts exist; elapsed-time/aging does not.
 4. **No archived-assets view for employees.** Only currently assigned assets are shown.
-5. **No RIS generation.** Requisitions are electronic requests; RIS is not a generated form.
+5. **No standalone requisition approval.** RIS documents are generated (primary for stock, companion for PAR/ICS), but the supply requisition itself is still represented by the electronic request workflow.
 6. **No repair-vs-disposal or underutilization recommendations.** Prescriptive analytics covers replenishment and PPMP planning only.
 7. **QR is lookup, not stocktaking.** No physical count sessions or offline scanning.
 8. **No automatic extraction from PAR/ICS/AIR scans.** Encoding remains manual or Excel-template based.

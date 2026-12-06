@@ -19,13 +19,18 @@ export function IssuanceToolbar({
   issuanceId,
   docType,
   imageUrl,
+  risNo,
 }: {
   issuanceId: string;
   docType: string;
   imageUrl: string | null;
+  /** Companion RIS number (PAR/ICS records) — adds RIS print/download. */
+  risNo?: string | null;
 }) {
   const excelHref = `/api/personnel/issuances/${issuanceId}/${issuanceDocSlug(docType)}`;
   const pdfHref = `/api/personnel/issuances/${issuanceId}/pdf`;
+  const risPdfHref = `${pdfHref}?doc=ris`;
+  const risExcelHref = `/api/personnel/issuances/${issuanceId}/ris-xlsx`;
   const [copied, setCopied] = useState(false);
 
   async function copyLink() {
@@ -57,6 +62,27 @@ export function IssuanceToolbar({
         <FileSpreadsheet size={13} aria-hidden="true" />
         Download Excel
       </a>
+      {risNo ? (
+        <>
+          <button
+            type="button"
+            className={styles.btnMuted}
+            onClick={() => printPdf(risPdfHref)}
+            title={`Print or save ${risNo} as a PDF`}
+          >
+            <Printer size={13} aria-hidden="true" />
+            Print RIS
+          </button>
+          <a
+            href={risExcelHref}
+            className={styles.btnMuted}
+            title={`Download ${risNo} as an Excel workbook`}
+          >
+            <FileSpreadsheet size={13} aria-hidden="true" />
+            RIS Excel
+          </a>
+        </>
+      ) : null}
       <button
         type="button"
         className={styles.btnMuted}

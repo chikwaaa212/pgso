@@ -367,7 +367,7 @@ The chain is the spine. Objectives 2–6 consume the records created by Objectiv
 | Area | Limit |
 | --- | --- |
 | Document lifecycle | Status field exists, but there is no electronic signature or multi-level approval workflow. |
-| RIS | A supply requisition is represented by the electronic Request workflow (`stock_replenishment`); there is no standalone printable RIS form. |
+| RIS | Every PAR/ICS issuance also captures a companion RIS (its own `RIS-YYYY-NNN` number and print/Excel export), including stock and consumable issuances. |
 | Usability status | Represented by asset `status` + free-text `condition`, not a dedicated controlled field. |
 | Predictive analytics | Objective 5 is rule-based prescriptive advice, not machine-learning prediction. |
 | Recommendations | Advisory only — no automatic ordering, disposal, or reassignment. |

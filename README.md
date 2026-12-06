@@ -261,7 +261,7 @@ A single document hub with tabs:
 
 - Review employee requests.
 - Approve or reject with remarks.
-- On approval of a **new assignment**, the system can issue the selected asset/stock and generate the PAR/ICS.
+- On approval of a **new assignment**, the system can issue the selected asset/stock and generate the PAR/ICS plus its companion RIS.
 - Mark approved requests as **completed** after handover.
 - Create **stock replenishment** requests when inventory is low.
 - Status transitions are enforced server-side.
@@ -566,10 +566,11 @@ Personnel can issue property without an employee request:
 5. The system calculates the total and chooses the document type:
    - **PAR** when total amount **> ₱50,000**.
    - **ICS** when total amount **≤ ₱50,000**.
-6. Save. The asset/stock assignment and the issuance record are created together.
-7. Download the generated `.xlsx` document.
+6. Fill in the **RIS** step (Division, FPP Code, Office, Purpose). A RIS number from the same `RIS-YYYY-NNN` series is assigned automatically and saved with the PAR/ICS.
+7. Save. The asset/stock assignment and the issuance record are created together.
+8. Download the generated `.xlsx` document (PAR/ICS and its RIS).
 
-**Consolidated issuance:** one approval can produce a single consolidated PAR/ICS containing multiple lines. The document stores every line in `issuance_data.lines`, so the printed document and the stored record agree.
+**Consolidated issuance:** one approval can produce a single consolidated PAR/ICS containing multiple lines. The document stores every line in `issuance_data.lines`, so the printed document and the stored record agree. Its companion RIS is stored on the same record (`issuance_data.risNo`) and prints from the same lines, so assignments and reports are never counted twice.
 
 **Assignment guards**
 
@@ -610,6 +611,7 @@ The Documents hub is the filing cabinet. It aggregates records that already exis
 | AIR / IAR | Generating or attaching from an inspection | Documents → IAR Reports; inspection → IAR |
 | PAR | Issuing an asset/stock above the threshold | Documents → PAR; PAR/ICS list |
 | ICS | Issuing an asset/stock at or below the threshold | Documents → ICS; PAR/ICS list |
+| RIS | Companion RIS on every PAR/ICS (stock and asset issuances) | Documents → RIS; PAR/ICS detail (Print RIS) |
 | Stock card | Stock detail / inventory | Stock detail; Documents → Stocks |
 | Asset record | Asset registry | Assets; Documents → Assets |
 | Repair ticket | Repair creation | Repairs; Documents → Repairs |

@@ -26,6 +26,9 @@ export default async function SuperAdminIssuanceReportPage({
   if (!issuance) notFound();
 
   const docTitle = issuanceDocLabel(issuance.doc_type);
+  const risNo =
+    (issuance.issuance_data as Record<string, string> | null)?.risNo?.trim() ??
+    "";
 
   return (
     <div className={receipt.page}>
@@ -35,6 +38,23 @@ export default async function SuperAdminIssuanceReportPage({
         href={`/api/personnel/issuances/${issuance.id}/pdf`}
         title={`${docTitle} ${issuance.doc_no ?? ""}`.trim()}
       />
+
+      {risNo ? (
+        <p className={acc.historyList} style={{ marginTop: "0.5rem" }}>
+          Companion{" "}
+          <a
+            href={`/api/personnel/issuances/${issuance.id}/pdf?doc=ris`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {risNo} (print)
+          </a>{" "}
+          ·{" "}
+          <a href={`/api/personnel/issuances/${issuance.id}/ris-xlsx`}>
+            {risNo} (Excel)
+          </a>
+        </p>
+      ) : null}
 
       {others.length > 0 ? (
         <section className={acc.history} aria-label="Related issuances">

@@ -65,6 +65,8 @@ export interface RequestRow {
     /** Holder the document was issued to. Transfers issue the PAR/ICS to the
      *  recipient, not to the employee who filed the transfer. */
     employee_id: string | null
+    /** Companion RIS recorded with a PAR/ICS (second document step). */
+    ris_no?: string | null
   } | null
 }
 
@@ -462,6 +464,7 @@ interface RequestIssuanceDbRow {
   doc_type: string
   doc_no: string | null
   employee_id: string | null
+  ris_no: string | null
 }
 
 /** Latest issuance document (PAR / ICS / RIS) generated per request. */
@@ -470,18 +473,31 @@ async function listRequestIssuances(
 ): Promise<
   Map<
     string,
-    { id: string; doc_type: string; doc_no: string | null; employee_id: string | null }
+    {
+      id: string
+      doc_type: string
+      doc_no: string | null
+      employee_id: string | null
+      ris_no: string | null
+    }
   >
 > {
   const map = new Map<
     string,
-    { id: string; doc_type: string; doc_no: string | null; employee_id: string | null }
+    {
+      id: string
+      doc_type: string
+      doc_no: string | null
+      employee_id: string | null
+      ris_no: string | null
+    }
   >()
   if (requestIds.length === 0) return map
   try {
     const rows = await prisma.$queryRaw<RequestIssuanceDbRow[]>`
       SELECT request_id::text AS request_id, id::text AS id, doc_type, doc_no,
-             employee_id::text AS employee_id
+             employee_id::text AS employee_id,
+             issuance_data->>'risNo' AS ris_no
       FROM issuance_records
       WHERE request_id = ANY(${requestIds}::uuid[])
       ORDER BY created_at DESC`
@@ -493,6 +509,7 @@ async function listRequestIssuances(
         doc_type: row.doc_type,
         doc_no: row.doc_no,
         employee_id: row.employee_id,
+        ris_no: row.ris_no?.trim() || null,
       })
     }
   } catch (e) {

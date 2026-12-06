@@ -1,6 +1,9 @@
 import { getMyIssuanceDetail } from "@/app/employee/actions";
 import { buildRisWorkbook } from "@/lib/ris-excel";
-import { buildRisInput } from "@/lib/issuance-document";
+import {
+  buildRisInput,
+  buildCompanionRisWorkbook,
+} from "@/lib/issuance-document";
 import { requireEmployee } from "@/lib/auth-guard";
 
 export const runtime = "nodejs";
@@ -33,14 +36,31 @@ export async function GET(
     return new Response("Unauthorized.", { status: 401 });
   }
   const r = await getMyIssuanceDetail(id);
-  if (!r || r.doc_type !== "RIS") {
+  if (!r) {
     return new Response("RIS record not found.", { status: 404 });
   }
-  const wb = await buildRisWorkbook(buildRisInput(r));
+  const risNo = (r.issuance_data as Record<string, string> | null)?.risNo?.trim();
+  const isGenuineRis = r.doc_type === "RIS";
+  if (!isGenuineRis && !risNo) {
+    return new Response("RIS record not found.", { status: 404 });
+  }
 
-  const raw = await wb.xlsx.writeBuffer();
-  const body = new Uint8Array(raw as ArrayBuffer);
-  const name = fileName(`RIS-${r.doc_no?.trim() || r.id.slice(0, 8).toUpperCase()}`);
+  let raw: ArrayBuffer;
+  let docNo: string;
+  if (isGenuineRis) {
+    const wb = await buildRisWorkbook(buildRisInput(r));
+    raw = (await wb.xlsx.writeBuffer()) as ArrayBuffer;
+    docNo = r.doc_no?.trim() || r.id.slice(0, 8).toUpperCase();
+  } else {
+    const wb = await buildCompanionRisWorkbook(r);
+    raw = wb.buffer.buffer.slice(
+      wb.buffer.byteOffset,
+      wb.buffer.byteOffset + wb.buffer.byteLength
+    ) as ArrayBuffer;
+    docNo = risNo!;
+  }
+  const body = new Uint8Array(raw);
+  const name = fileName(`RIS-${docNo}`);
 
   return new Response(body, {
     status: 200,

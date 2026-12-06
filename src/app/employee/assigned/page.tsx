@@ -277,6 +277,7 @@ export default function EmployeeAssignedPage() {
                                 id: a.issuance_id,
                                 doc_type: a.doc_type,
                                 doc_no: a.doc_no,
+                                ris_no: a.ris_no ?? null,
                               }}
                               pdfHref={`/api/employee/issuances/${a.issuance_id}/pdf`}
                             />

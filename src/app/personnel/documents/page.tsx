@@ -38,6 +38,7 @@ import {
 } from "../inspections/actions";
 import {
   getIssuance,
+  getIssuanceRis,
   type IssuanceRecordRow,
   type IssuanceDetail,
 } from "../issuances/actions";
@@ -400,7 +401,11 @@ function PersonnelDocumentsContent() {
 
   function openIssuance(row: IssuanceRecordRow) {
     markViewed(tab, row.id);
-    issuanceR.open(row.id, `issuance:${row.id}`, () => getIssuance(row.id));
+    const read =
+      row.view_doc === "ris"
+        ? () => getIssuanceRis(row.id)
+        : () => getIssuance(row.id);
+    issuanceR.open(row.id, `issuance:${row.id}`, read);
   }
 
   const selectedIarRecord =
@@ -776,7 +781,9 @@ function PersonnelDocumentsContent() {
           printable={!issuanceDocLoading && !!issuanceDoc}
           printHref={
             issuanceDoc
-              ? `/api/personnel/issuances/${issuanceDoc.id}/pdf`
+              ? `/api/personnel/issuances/${issuanceDoc.id}/pdf${
+                  issuanceDoc.view_doc === "ris" ? "?doc=ris" : ""
+                }`
               : undefined
           }
         >
@@ -794,6 +801,9 @@ function PersonnelDocumentsContent() {
                 id={issuanceDoc.id}
                 docType={issuanceDoc.doc_type}
                 docNo={issuanceDoc.doc_no}
+                pdfHref={`/api/personnel/issuances/${issuanceDoc.id}/pdf${
+                  issuanceDoc.view_doc === "ris" ? "?doc=ris" : ""
+                }`}
               />
               <p className={docs.note}>
                 <Link

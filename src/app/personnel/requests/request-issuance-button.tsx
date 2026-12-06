@@ -11,6 +11,8 @@ export interface RequestIssuanceRef {
   id: string;
   doc_type: string;
   doc_no: string | null;
+  /** Companion RIS saved with a PAR/ICS issuance. */
+  ris_no?: string | null;
 }
 
 /**
@@ -28,11 +30,14 @@ export function RequestIssuanceButton({
   pdfHref?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [openRis, setOpenRis] = useState(false);
   const href = pdfHref ?? `/api/personnel/issuances/${issuance.id}/pdf`;
   const label = issuance.doc_type === "RIS" ? "See RIS" : `See ${issuance.doc_type}`;
   // Overlay header stays the document name only — the doc number is already
   // printed on the form, so it should not be appended to the title.
   const title = issuanceDocLabel(issuance.doc_type);
+  const risNo = issuance.ris_no?.trim() || "";
+  const risHref = `${href}?doc=ris`;
 
   return (
     <>
@@ -45,6 +50,17 @@ export function RequestIssuanceButton({
         <FileText size={13} aria-hidden="true" />
         {label}
       </button>
+      {risNo ? (
+        <button
+          type="button"
+          className={req.rowActionMuted}
+          title={`Open the companion RIS ${risNo}`}
+          onClick={() => setOpenRis(true)}
+        >
+          <FileText size={13} aria-hidden="true" />
+          See RIS
+        </button>
+      ) : null}
       <ReceiptOverlay
         open={open}
         title={title}
@@ -59,6 +75,22 @@ export function RequestIssuanceButton({
           pdfHref={href}
         />
       </ReceiptOverlay>
+      {risNo ? (
+        <ReceiptOverlay
+          open={openRis}
+          title="Requisition and Issue Slip"
+          onClose={() => setOpenRis(false)}
+          printable
+          printHref={risHref}
+        >
+          <IssuancePreview
+            id={issuance.id}
+            docType="RIS"
+            docNo={risNo}
+            pdfHref={risHref}
+          />
+        </ReceiptOverlay>
+      ) : null}
     </>
   );
 }

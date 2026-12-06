@@ -9,6 +9,7 @@ import prisma from '@/lib/prisma'
 import { getRequestLines, parseQtyLine } from '@/app/personnel/requests/actions'
 import {
   resolveIssuanceDocType,
+  requiresRisCompanion,
   type IssuanceDocType,
 } from '@/lib/issuance-rules'
 import {
@@ -65,6 +66,11 @@ export interface IssuanceListOpts {
   pageSize?: number
   q?: string
   docType?: string
+  /**
+   * Documents → RIS tab: include PAR/ICS records that carry a companion RIS
+   * (stored in issuance_data.risNo) next to genuine RIS issuances.
+   */
+  includeCompanionRis?: boolean
 }
 
 async function listIssuanceRows(opts: IssuanceListOpts = {}): Promise<{ rows: IssuanceDbRow[]; total: number }> {
@@ -88,10 +94,23 @@ async function listIssuanceRows(opts: IssuanceListOpts = {}): Promise<{ rows: Is
     const { Prisma } = await import('@prisma/client')
     const issuanceConds: InstanceType<typeof Prisma.Sql>[] = []
     if (!scope.isSuperAdmin) issuanceConds.push(Prisma.sql`ir.created_by = ${me}::uuid`)
-    if (typeFilter) issuanceConds.push(Prisma.sql`ir.doc_type = ${typeFilter}`)
+    if (typeFilter) {
+      if (opts.includeCompanionRis && typeFilter === 'RIS') {
+        issuanceConds.push(Prisma.sql`(
+          ir.doc_type = 'RIS'
+          OR (
+            ir.doc_type IN ('PAR', 'ICS')
+            AND COALESCE(ir.issuance_data->>'risNo', '') <> ''
+          )
+        )`)
+      } else {
+        issuanceConds.push(Prisma.sql`ir.doc_type = ${typeFilter}`)
+      }
+    }
     if (like) {
       issuanceConds.push(Prisma.sql`(
         ir.doc_no ILIKE ${like} OR ir.doc_type ILIKE ${like}
+        OR ir.issuance_data->>'risNo' ILIKE ${like}
         OR p.full_name ILIKE ${like}
         OR ir.issuance_data::text ILIKE ${like}
         OR a.article ILIKE ${like} OR a.account_code ILIKE ${like}
@@ -180,6 +199,8 @@ export interface IssuanceRecordRow {
   image_url: string | null
   created_at: string | null
   created_by: string | null
+  /** RIS tab only: this row is the companion RIS of a PAR/ICS record. */
+  view_doc?: 'ris'
 }
 
 export interface IssuanceDetail extends IssuanceRecordRow {
@@ -335,9 +356,10 @@ export async function getIssuancesPage(
     : 10
   const q = (opts.q ?? '').trim().slice(0, 120)
   const docType = (opts.docType ?? 'all').trim()
+  const includeCompanionRis = opts.includeCompanionRis === true
   return withScopedCache('personnel:issuances', 30, async () => {
   try {
-    const { rows, total } = await listIssuanceRows({ page, pageSize, q, docType })
+    const { rows, total } = await listIssuanceRows({ page, pageSize, q, docType, includeCompanionRis })
     if (rows.length === 0) return { rows: [], total }
     const names = await fetchEmployeeNames([...new Set(rows.map((r) => r.employee_id))])
 
@@ -364,11 +386,19 @@ export async function getIssuancesPage(
         : r.inventory_id
           ? (stockMap.get(r.inventory_id) ?? null)
           : null
+      const data = (r.issuance_data ?? {}) as Record<string, string | undefined>
+      const companionRisNo =
+        includeCompanionRis && r.doc_type !== 'RIS'
+          ? (data.risNo ?? '').trim()
+          : ''
+      const isCompanionRis = companionRisNo !== ''
       return {
         id: r.id,
-        doc_type: r.doc_type,
-        doc_no: r.doc_no,
-        doc_date: isoDate(r.doc_date),
+        doc_type: isCompanionRis ? 'RIS' : r.doc_type,
+        doc_no: isCompanionRis ? companionRisNo : r.doc_no,
+        doc_date: isCompanionRis
+          ? isoDate(data.risDate ?? null) ?? isoDate(r.doc_date)
+          : isoDate(r.doc_date),
         asset_id: r.asset_id,
         inventory_id: r.inventory_id,
         employee_id: r.employee_id,
@@ -385,6 +415,7 @@ export async function getIssuancesPage(
         image_url: r.image_url,
         created_at: isoDateTime(r.created_at),
         created_by: r.created_by ?? null,
+        ...(isCompanionRis ? { view_doc: 'ris' as const } : {}),
       }
     })
     return { rows: mapped, total }
@@ -392,7 +423,7 @@ export async function getIssuancesPage(
     console.error('[getIssuances]', e)
     return { rows: [], total: 0 }
   }
-  }, { page, pageSize, q, docType })
+  }, { page, pageSize, q, docType, includeCompanionRis })
 }
 
 /** Every PAR/ICS issuance, newest first. Missing table → [] (run migration 13). */
@@ -480,6 +511,28 @@ export async function getIssuance(id: string): Promise<IssuanceDetail | null> {
     () => fetchIssuance(id),
     { id }
   )
+}
+
+/**
+ * The companion RIS of a PAR/ICS record, shaped like an issuance detail so the
+ * Documents RIS tab can reuse the same preview/overlay. Returns null when the
+ * record has no RIS (genuine RIS rows should use getIssuance instead).
+ */
+export async function getIssuanceRis(
+  id: string
+): Promise<IssuanceDetail | null> {
+  const r = await getIssuance(id)
+  if (!r) return null
+  const data = (r.issuance_data ?? {}) as Record<string, string>
+  const risNo = (data.risNo ?? '').trim()
+  if (!risNo) return null
+  return {
+    ...r,
+    doc_type: 'RIS',
+    doc_no: risNo,
+    doc_date: (data.risDate ?? '').trim() || r.doc_date,
+    view_doc: 'ris',
+  }
 }
 
 async function fetchIssuance(id: string): Promise<IssuanceDetail | null> {
@@ -832,6 +885,16 @@ export interface EvaluateIssuanceInput {
   division?: string
   fppCode?: string
   office?: string
+  /**
+   * Companion RIS captured on every PAR/ICS issuance (second dialog step).
+   * A RIS issuance uses the fields above instead.
+   */
+  risNo?: string
+  risDate?: string
+  risDivision?: string
+  risFppCode?: string
+  risOffice?: string
+  risPurpose?: string
   docNo?: string
   docDate?: string // ISO yyyy-mm-dd
   description?: string
@@ -894,23 +957,73 @@ async function resolveIssuanceDocNo(
   year: number,
   requested?: string
 ): Promise<string> {
-  const rows = await prisma.$queryRaw<Array<{ doc_no: string | null }>>`
-    SELECT doc_no FROM issuance_records
-    WHERE doc_no LIKE ${`${docType}-${year}-%`}`
+  const prefix = `${docType}-${year}-`
+  // Companion RIS numbers live in issuance_data.risNo rather than doc_no, so
+  // include them or an asset-issued RIS could reuse a stock RIS number.
+  const rows = await prisma.$queryRaw<
+    Array<{ doc_no: string | null; ris_no: string | null }>
+  >`
+    SELECT doc_no, issuance_data->>'risNo' AS ris_no
+    FROM issuance_records
+    WHERE doc_no LIKE ${`${prefix}%`}
+       OR (issuance_data->>'risNo') LIKE ${`${prefix}%`}`
   const want = clean(requested)
   if (
     want &&
     !rows.some(
-      (row) => clean(row.doc_no ?? undefined).toUpperCase() === want.toUpperCase()
+      (row) =>
+        clean(row.doc_no ?? undefined).toUpperCase() === want.toUpperCase() ||
+        clean(row.ris_no ?? undefined).toUpperCase() === want.toUpperCase()
     )
   ) {
     return want
   }
   return nextDocumentNumber(
-    rows.map((row) => row.doc_no),
+    rows.flatMap((row) => [row.doc_no, row.ris_no]),
     docType,
     year
   )
+}
+
+/**
+ * Resolve the companion RIS saved with every PAR/ICS issuance. Returns
+ * `fields: undefined` for RIS issuances (the ledger form is already the RIS)
+ * and a validation error when the mandatory Division/FPP Code are missing.
+ */
+async function resolveCompanionRisFields(
+  input: EvaluateIssuanceInput,
+  docType: IssuanceDocType,
+  docDate: string
+): Promise<{ fields?: Record<string, string>; error?: string }> {
+  if (!requiresRisCompanion(docType)) return { fields: undefined }
+  const risDivision = clean(input.risDivision) || clean(input.division)
+  const risFppCode = clean(input.risFppCode) || clean(input.fppCode)
+  if (!risDivision) return { error: 'Division is required on the RIS.' }
+  if (!risFppCode) return { error: 'FPP Code is required on the RIS.' }
+  const risDate = clean(input.risDate) || docDate
+  if (!risDate || Number.isNaN(Date.parse(risDate)))
+    return { error: 'A valid RIS date is required.' }
+  let risNo: string
+  try {
+    risNo = await resolveIssuanceDocNo(
+      'RIS',
+      new Date(risDate).getUTCFullYear(),
+      clean(input.risNo)
+    )
+  } catch (e) {
+    console.error('[resolveCompanionRisFields:docNo]', e)
+    return { error: 'Could not generate the RIS No. Please try again.' }
+  }
+  return {
+    fields: {
+      risNo,
+      risDate,
+      risDivision,
+      risFppCode,
+      risOffice: clean(input.risOffice) || clean(input.office),
+      risPurpose: clean(input.risPurpose) || clean(input.purpose),
+    },
+  }
 }
 
 /**
@@ -1084,8 +1197,9 @@ async function evaluateAndAssign(
     return { error: 'Failed to read the selected item. Please try again.' }
   }
 
-  // Step 3 — document type. The suggestion follows the pool (stock → RIS) and
-  // the ₱50k rule (asset → PAR/ICS), but the operator may pin any RIS/PAR/ICS.
+  // Step 3 — document type. The suggestion follows the ₱50k rule (PAR/ICS);
+  // every issuance also captures a companion RIS. A legacy typed RIS is still
+  // honoured for records prepared before the companion flow.
   const suggestedDocType = resolveIssuanceDocType(
     [assetId ? 'asset' : inventoryId ? 'stock' : null],
     total
@@ -1120,6 +1234,11 @@ async function evaluateAndAssign(
     console.error('[evaluateAndAssign:docNo]', e)
     return { error: `Could not generate the ${docType} No. Please try again.` }
   }
+
+  // Every PAR/ICS also carries a filled RIS (second dialog step). It rides on
+  // the same record so reports never count the same assignment twice.
+  const companionRis = await resolveCompanionRisFields(input, docType, docDate)
+  if (companionRis.error) return { error: companionRis.error }
 
   const fromName = clean(input.fromName)
   const toName = clean(input.toName) || employeeName || ''
@@ -1160,6 +1279,7 @@ async function evaluateAndAssign(
     toName,
     toPosition: clean(input.toPosition),
     toDate: clean(input.toDate) || docDate,
+    ...(companionRis.fields ?? {}),
   }
 
   try {
@@ -1702,8 +1822,8 @@ async function evaluateConsolidated(
   }
   if (resolved.length === 0) return { error: 'No items to issue.' }
 
-  // ── SINGLE document per approval. The suggestion follows the pool (stock →
-  //    RIS) and the grand total (asset → PAR/ICS); the operator may pin any. ──
+  // ── SINGLE document per approval by the grand total (PAR/ICS), plus the
+  //    companion RIS. A legacy typed RIS is still honoured. ──
   const grandTotal = resolved.reduce((s, l) => s + l.total, 0)
   const suggestedDocType = resolveIssuanceDocType(
     resolved.map((l) => (l.assetId ? 'asset' : l.inventoryId ? 'stock' : null)),
@@ -1740,6 +1860,10 @@ async function evaluateConsolidated(
     return { error: `Could not generate the ${docType} No. Please try again.` }
   }
 
+  // Every PAR/ICS also carries a filled RIS (second dialog step).
+  const companionRis = await resolveCompanionRisFields(input, docType, docDate)
+  if (companionRis.error) return { error: companionRis.error }
+
   const fromName = clean(input.fromName)
   const toName = clean(input.toName) || employeeName || ''
   if (!fromName) return { error: 'Custodian name is required.' }
@@ -1772,6 +1896,7 @@ async function evaluateConsolidated(
     toName,
     toPosition: clean(input.toPosition),
     toDate: clean(input.toDate) || docDate,
+    ...(companionRis.fields ?? {}),
   }
 
   const isMulti = resolved.length > 1

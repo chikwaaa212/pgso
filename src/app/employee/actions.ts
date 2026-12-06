@@ -54,6 +54,8 @@ export interface MyAssetRow {
   doc_no: string | null
   doc_type: string | null
   doc_date: string | null
+  /** Companion RIS saved with a PAR/ICS. */
+  ris_no?: string | null
   /** Issuance record behind the row (null for plain registry assignments). */
   issuance_id: string | null
   /** Registry asset / inventory lot behind the row (null for legacy lines). */
@@ -79,6 +81,8 @@ export interface MyDocRow {
   quantity: number
   asset_label: string | null
   downloadHref: string
+  /** Companion RIS saved with a PAR/ICS — downloadable as its own sheet. */
+  ris_no?: string | null
 }
 
 interface MyIssuanceRaw {
@@ -365,6 +369,9 @@ export async function getMyAssets(
         doc_no: linked?.doc_no ?? null,
         doc_type: linked?.doc_type ?? null,
         doc_date: linked ? isoDate(linked.doc_date) : null,
+        ris_no: str(
+          (linked?.issuance_data as Record<string, unknown> | null)?.['risNo']
+        ),
         issuance_id: linked?.id ?? null,
         asset_id: a.id,
         situation: assetSituation(
@@ -439,6 +446,7 @@ export async function getMyAssets(
           doc_no: d.doc_no,
           doc_type: d.doc_type,
           doc_date: isoDate(d.doc_date),
+          ris_no: str(data.risNo),
           issuance_id: d.id,
           asset_id: lineAssetId,
           situation: assetSituation(
@@ -628,6 +636,7 @@ export async function getMyDocs(
         doc_date: true,
         quantity: true,
         asset_id: true,
+        issuance_data: true,
       },
     })
     const assets = await prisma.asset.findMany({
@@ -653,6 +662,8 @@ export async function getMyDocs(
             ? 'ris-xlsx'
             : 'par-xlsx'
       }`,
+      ris_no:
+        (d.issuance_data as Record<string, string> | null)?.risNo?.trim() || null,
     }))
     await cacheSet(dk, myDocs, 60).catch(() => {})
     return myDocs
