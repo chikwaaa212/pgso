@@ -1273,7 +1273,7 @@
   text-align: left;
 }
 
-/* Account Title takes the widest data share and truncates with an ellipsis. */
+/* Item Description takes the widest data share and truncates with an ellipsis. */
 .cTitle {
   width: 20%;
   text-align: left;
@@ -1371,7 +1371,7 @@
   }
 }
 
-/* Account Title: one line each, ellipsis when long. */
+/* Item Description: one line each, ellipsis when long. */
 .titleCell {
   display: flex;
   flex-direction: column;

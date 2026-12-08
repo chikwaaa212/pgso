@@ -611,7 +611,7 @@ export default function PersonnelAssetsPage() {
                 <thead>
                   <tr>
                     <th className={assetStyles.cCode}>Account Code</th>
-                    <th className={assetStyles.cTitle}>Account Title</th>
+                    <th className={assetStyles.cTitle}>Item Description</th>
                     <th className={assetStyles.cQty}>Qty Available</th>
                     <th className={assetStyles.cAvailability}>Condition</th>
                     <th className={assetStyles.cAssignee}>Assigned to</th>
@@ -686,16 +686,16 @@ export default function PersonnelAssetsPage() {
                         </td>
                         <td
                           className={assetStyles.cTitle}
-                          title={[a.account_title, a.description ?? a.article]
+                          title={[a.description ?? a.article, a.account_title]
                             .filter(Boolean)
                             .join(" — ")}
                         >
                           <span className={assetStyles.titleCell}>
                             <span className={assetStyles.titleMain}>
-                              {a.account_title ?? label(a.article)}
+                              {a.description ?? a.article ?? "—"}
                             </span>
                             <span className={assetStyles.titleDesc}>
-                              {a.description ?? a.article ?? "—"}
+                              {a.account_title ?? a.account_name ?? "—"}
                             </span>
                           </span>
                         </td>

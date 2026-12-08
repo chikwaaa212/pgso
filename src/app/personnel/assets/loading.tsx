@@ -24,7 +24,7 @@ type ColKind =
 
 const HEADERS: { label: string; className: string; kind: ColKind }[] = [
   { label: "Account Code", className: assetStyles.cCode, kind: "code" },
-  { label: "Account Title", className: assetStyles.cTitle, kind: "item" },
+  { label: "Item Description", className: assetStyles.cTitle, kind: "item" },
   { label: "Qty Available", className: assetStyles.cQty, kind: "qty" },
   { label: "Condition", className: assetStyles.cAvailability, kind: "availability" },
   { label: "Assigned to", className: assetStyles.cAssignee, kind: "assignee" },
