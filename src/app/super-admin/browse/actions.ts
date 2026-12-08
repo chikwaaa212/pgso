@@ -470,8 +470,8 @@ export async function browseDocumentHub(): Promise<DocumentHubCounts> {
       SELECT
         (SELECT COUNT(*) FROM deliveries)::bigint AS deliveries,
         (SELECT COUNT(*) FROM inspections)::bigint AS inspections,
-        (SELECT COUNT(*) FROM inventory)::bigint AS stocks,
-        (SELECT COUNT(*) FROM assets)::bigint AS assets,
+        (SELECT COUNT(*) FROM inventory WHERE deleted_at IS NULL)::bigint AS stocks,
+        (SELECT COUNT(*) FROM assets WHERE deleted_at IS NULL)::bigint AS assets,
         (SELECT COUNT(*) FROM repairs)::bigint AS repairs,
         (SELECT COUNT(*) FROM iar_records)::bigint AS iar_records,
         (SELECT COUNT(*) FROM issuance_records WHERE doc_type = 'PAR')::bigint AS par_docs,

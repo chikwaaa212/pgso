@@ -270,7 +270,7 @@ The described mechanism is real, with these specifics:
 | Authorized PGSO personnel encode from reference records | Personnel-only server actions guarded by `requirePersonnelScope` |
 | Manual encoding of asset details | `createAsset` |
 | Required-field validation | ACCOUNT CODE and ARTICLE are required; quantities, cylinders, and costs must be non-negative and numeric; dates parsed |
-| Property-number uniqueness | Duplicate `property_number`/`account_code` and duplicate `qr_code` are rejected; Excel import reports duplicates within the file and against the database |
+| Property-number uniqueness | Duplicate `property_number` and duplicate `qr_code` are rejected; `account_code` is intentionally not unique (the same code may repeat across records). Excel import reports duplicate property numbers within the file and against the database |
 | Data-format validation | Numeric, integer, decimal, and date validation; catalog/unit must exist in Master Data |
 | Record verification | Server-side validation messages name the failing row and the corrective action |
 | Committed to the centralized database | Prisma `asset.create` / bulk create |

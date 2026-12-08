@@ -765,6 +765,7 @@ export async function getAssetConditionReport(): Promise<AssetConditionReport> {
         SELECT COALESCE(NULLIF(LOWER(TRIM(condition)), ''), 'unspecified') AS condition,
                COUNT(*)::bigint AS count
         FROM assets
+        WHERE deleted_at IS NULL
         GROUP BY 1
         ORDER BY count DESC, condition
       `.catch(() => [] as ConditionDbRow[])
@@ -909,6 +910,7 @@ export async function getAssetAvailabilityReport(): Promise<AssetAvailabilityRep
                      SELECT 1 FROM issued_items ii WHERE ii.item_id = a.id::text
                    ) AS issued
             FROM assets a
+            WHERE a.deleted_at IS NULL
             UNION ALL
             SELECT 'available' AS status,
                    s.quantity AS quantity,
@@ -917,7 +919,8 @@ export async function getAssetAvailabilityReport(): Promise<AssetAvailabilityRep
                      SELECT 1 FROM issued_items ii WHERE ii.item_id = s.id::text
                    ) AS issued
             FROM inventory s
-            WHERE s.delivery_kind = 'asset'
+            WHERE s.deleted_at IS NULL
+              AND s.delivery_kind = 'asset'
               AND EXISTS (
                 SELECT 1
                 FROM delivery_items di

@@ -279,9 +279,12 @@ export function AddAssetDialog({
 
   const catalogEmpty = master.loaded && accountTitles.length === 0;
 
-  function handleTitleChange(value: string) {
-    setAccountTitle(value);
-    const key = value.trim().toUpperCase();
+  function handleTitleChange(value?: string | null) {
+    // Radix can emit an undefined value when the selected option disappears
+    // from the list (e.g. the catalog reloads mid-selection); treat it as clear.
+    const next = value ?? "";
+    setAccountTitle(next || undefined);
+    const key = next.trim().toUpperCase();
     const types = new Map<string, string>();
     for (const entry of master.catalog) {
       if ((entry.account_title ?? "").trim().toUpperCase() !== key) continue;
@@ -445,7 +448,8 @@ export function AddAssetDialog({
                   />
                   <p className="text-xs text-navy-500">
                     Optional. Leave it blank if unknown — you can add it later on
-                    the asset detail page.
+                    the asset detail page. The same code can be shared by more
+                    than one asset.
                   </p>
                 </>
               </Field>

@@ -108,11 +108,11 @@ export async function getSuperAdminOverview(): Promise<SuperOverview> {
         (SELECT COUNT(*) FROM account_catalog WHERE status = 'active')::bigint AS active_catalog,
         (SELECT COUNT(*) FROM account_catalog WHERE status = 'inactive')::bigint AS inactive_catalog,
         (SELECT COUNT(*) FROM repairs WHERE status = 'in_progress')::bigint AS in_progress_repairs,
-        (SELECT COUNT(*) FROM assets)::bigint AS total_assets,
-        (SELECT COUNT(*) FROM inventory)::bigint AS total_stock_skus,
+        (SELECT COUNT(*) FROM assets WHERE deleted_at IS NULL)::bigint AS total_assets,
+        (SELECT COUNT(*) FROM inventory WHERE deleted_at IS NULL)::bigint AS total_stock_skus,
         (SELECT COUNT(*) FROM issuance_records)::bigint AS total_issuances,
-        (SELECT COUNT(*) FROM inventory WHERE quantity <= 0)::bigint AS out_count,
-        (SELECT COUNT(*) FROM inventory WHERE quantity > 0 AND reorder_threshold IS NOT NULL AND quantity <= reorder_threshold)::bigint AS low_count,
+        (SELECT COUNT(*) FROM inventory WHERE deleted_at IS NULL AND quantity <= 0)::bigint AS out_count,
+        (SELECT COUNT(*) FROM inventory WHERE deleted_at IS NULL AND quantity > 0 AND reorder_threshold IS NOT NULL AND quantity <= reorder_threshold)::bigint AS low_count,
         COALESCE((
           SELECT json_agg(t)
           FROM (

@@ -60,6 +60,7 @@ export async function getAssetUnitDetail(id: string): Promise<AssetUnitDetail | 
             unit: true,
             date_acquired: true,
             condition: true,
+            deleted_at: true,
           },
         },
         inventory: {
@@ -70,11 +71,14 @@ export async function getAssetUnitDetail(id: string): Promise<AssetUnitDetail | 
             category: true,
             location: true,
             unit: true,
+            deleted_at: true,
           },
         },
       },
     });
     if (!unit) return null;
+    // Soft-deleted parents take their tracked pieces out of every view too.
+    if (unit.asset?.deleted_at || unit.inventory?.deleted_at) return null;
 
     const [holder, issuance, qr] = await Promise.all([
       unit.assigned_to

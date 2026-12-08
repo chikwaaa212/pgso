@@ -58,7 +58,7 @@ async function groupCounts(): Promise<Record<GroupModel, Slice[]>> {
       UNION ALL
       SELECT 'repair' AS kind, "status" AS name, COUNT(*)::bigint AS value FROM "repairs" GROUP BY "status"
       UNION ALL
-      SELECT 'asset' AS kind, "status" AS name, COUNT(*)::bigint AS value FROM "assets" GROUP BY "status"
+      SELECT 'asset' AS kind, "status" AS name, COUNT(*)::bigint AS value FROM "assets" WHERE "deleted_at" IS NULL GROUP BY "status"
       UNION ALL
       SELECT 'document' AS kind, "document_type" AS name, COUNT(*)::bigint AS value FROM "documents" GROUP BY "document_type"
     `)
@@ -140,7 +140,7 @@ export async function getAnalytics(): Promise<Analytics | null> {
           COUNT(*) FILTER (WHERE quantity > 0 AND reorder_threshold IS NOT NULL AND quantity > floor(reorder_threshold / 2) AND quantity <= reorder_threshold)::bigint AS low,
           COUNT(*) FILTER (WHERE quantity > 0 AND reorder_threshold IS NOT NULL AND quantity <= floor(reorder_threshold / 2))::bigint AS critical,
           COUNT(*) FILTER (WHERE quantity <= 0)::bigint AS out
-        FROM inventory`.catch(
+        FROM inventory WHERE deleted_at IS NULL`.catch(
         () => [] as Array<{ ok: bigint; low: bigint; critical: bigint; out: bigint }>
       ),
       prisma.$queryRaw<Array<{ doc_type: string; count: bigint }>>`
@@ -156,9 +156,9 @@ export async function getAnalytics(): Promise<Analytics | null> {
         SELECT 'Inspection reports', COUNT(*)::bigint FROM deliveries
           WHERE inspection_status IS NOT NULL AND inspection_status <> 'pending'
         UNION ALL
-        SELECT 'Stock receipts', COUNT(*)::bigint FROM inventory
+        SELECT 'Stock receipts', COUNT(*)::bigint FROM inventory WHERE deleted_at IS NULL
         UNION ALL
-        SELECT 'Asset receipts', COUNT(*)::bigint FROM assets
+        SELECT 'Asset receipts', COUNT(*)::bigint FROM assets WHERE deleted_at IS NULL
         UNION ALL
         SELECT 'Repair receipts', COUNT(*)::bigint FROM repairs WHERE status = 'completed'
         UNION ALL

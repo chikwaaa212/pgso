@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, useTransition, type FormEvent } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -21,6 +22,7 @@ import {
   Save,
   Search,
   Tag,
+  Trash2,
   User,
   Wallet,
   Wrench,
@@ -43,7 +45,9 @@ import { useToast } from "@/components/ui/toaster";
 import { useMasterData } from "@/hooks/use-master-data";
 import { classifyCondition } from "@/lib/reporting";
 import { patchRowInPage } from "@/lib/list-patch";
-import { updateUnifiedAsset, type AssetHistory, type EditState, type UnifiedAssetRow } from "../actions";
+import { CLIENT_CACHE_KEYS, bustClientCache } from "@/lib/client-cache";
+import { resourcePrefix } from "@/lib/query-keys";
+import { updateUnifiedAsset, deleteAssetRecord, deleteStockRecord, type AssetHistory, type EditState, type UnifiedAssetRow } from "../actions";
 import { CustomDetailSection } from "../custom-columns";
 import { AssetHistorySection } from "./asset-history";
 import { AssetUnitsList } from "@/components/personnel/AssetUnitsList";
@@ -700,6 +704,8 @@ export function AssetDetailEditor({
   const [isEditing, setIsEditing] = useState(false);
   const [tab, setTab] = useState<"information" | "history">("information");
   const [isPending, startTransition] = useTransition();
+  const [isDeleting, startDelete] = useTransition();
+  const router = useRouter();
   // Optimistic overlay: submitted values paint instantly (<100ms feel);
   // rolled back on failure, kept on success. Cleared on record change.
   const [optimistic, setOptimistic] = useState<Record<string, string | null> | null>(null);
@@ -718,6 +724,38 @@ export function AssetDetailEditor({
   // catalog-derived "category" field is hidden (the stored value is preserved
   // on save).
   const isStock = noun === "stock";
+
+  function handleDelete() {
+    if (isDeleting) return;
+    const ok = window.confirm(
+      `Delete this ${noun}? It is removed from every list and picker, but its history stays in the database.`
+    );
+    if (!ok) return;
+    startDelete(async () => {
+      const res =
+        asset.source === "stock"
+          ? await deleteStockRecord(asset.id)
+          : await deleteAssetRecord(asset.id);
+      if (res.success) {
+        bustClientCache([
+          CLIENT_CACHE_KEYS.assets,
+          CLIENT_CACHE_KEYS.inventory,
+          CLIENT_CACHE_KEYS.adminAssets,
+          CLIENT_CACHE_KEYS.adminInventory,
+          CLIENT_CACHE_KEYS.dashboard,
+          resourcePrefix("personnel", "assets"),
+          resourcePrefix("personnel", "stocks"),
+          resourcePrefix("super-admin", "assets"),
+          resourcePrefix("super-admin", "stocks"),
+        ]);
+        toast({ title: `${nounLabel} deleted`, variant: "success" });
+        router.push(listHref);
+        router.refresh();
+      } else {
+        toast({ title: "Could not delete", description: res.error, variant: "error" });
+      }
+    });
+  }
 
   // Strict-mode lookups: pick titles, types, and units from active Master Data
   // instead of retyping them, while still showing an existing value that is no
@@ -1124,6 +1162,24 @@ export function AssetDetailEditor({
               >
                 <Pencil size={13} aria-hidden="true" />
                 Edit {noun}
+              </Button>
+            ) : null}
+            {!readOnly ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 gap-1.5 border-red-200 text-xs text-red-600 hover:bg-red-50"
+                disabled={isDeleting}
+                onClick={handleDelete}
+                title={`Delete this ${noun}`}
+              >
+                {isDeleting ? (
+                  <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <Trash2 size={13} aria-hidden="true" />
+                )}
+                Delete
               </Button>
             ) : null}
           </div>

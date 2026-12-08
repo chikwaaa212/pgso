@@ -813,7 +813,7 @@ export function LogDeliveryMockForm({
           <p className="text-xs text-navy-500">
             {step1.deliveryKind === "stock"
               ? "Each item gets its own generated stock code."
-              : "Account codes are optional for assets — type one if you have it, or leave it blank."}
+              : "Account codes are optional for assets — type one if you have it, or leave it blank. The same code can repeat."}
           </p>
         </div>
         <span className="rounded-full border border-navy-200 bg-navy-50 px-2.5 py-1 text-[11px] font-medium text-navy-600">

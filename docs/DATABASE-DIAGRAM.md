@@ -606,8 +606,10 @@ flowchart LR
 3. **`document_views` is polymorphic.** The pair `(doc_type, doc_id)` is unique, and a
    second unique key adds `viewer_id`. There is no FK because `doc_id` can target
    different tables.
-4. **`account_code` is the natural key.** Assets, inventory, deliveries, and the catalog
-   join on the code, while `account_catalog.id` is a surrogate UUID.
+4. **`account_code` is a soft join key, not unique.** Assets, inventory, deliveries,
+   and the catalog match on the code, while `account_catalog.id` is a surrogate UUID.
+   The same code may legitimately appear on many asset records and deliveries; only
+   `account_catalog.account_code` is unique (one approved catalog entry per code).
 5. **JSONB snapshots are intentional.** `inspections.iar_data`, `iar_records.iar_data`,
    and `issuance_records.issuance_data` are immutable copies of what was printed; they
    are not normalized into child tables.
@@ -616,3 +618,9 @@ flowchart LR
 7. **Cascade map:** deleting a `delivery` cascades to `delivery_items`, `inspections`,
    and `iar_records`; deleting a `document`'s parent sets its relation to `NULL`.
    Deleting a `request` cascades to `request_items`.
+8. **Assets and stock use soft delete.** `assets.deleted_at` / `inventory.deleted_at`
+   hide a row from every registry, ledger, pick-list, count, report, and scan while
+   the record and its history stay in the database. The Prisma client filters these
+   models automatically (`src/lib/prisma.ts`); raw-SQL readers add
+   `deleted_at IS NULL` explicitly. Deletion is blocked while an item is assigned
+   or tied to an open request/repair.

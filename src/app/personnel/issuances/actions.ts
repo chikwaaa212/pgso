@@ -708,7 +708,8 @@ export async function getIssuanceFormOptions(): Promise<{
             SELECT i.id::text AS id, i.item_name, i.account_code, i.quantity,
                    i.unit, i.unit_cost, i.total_cost
             FROM inventory i
-            WHERE i.delivery_kind = 'stock'
+            WHERE i.deleted_at IS NULL
+              AND i.delivery_kind = 'stock'
               AND EXISTS (
                 SELECT 1
                 FROM delivery_items di
@@ -749,7 +750,8 @@ export async function getIssuanceFormOptions(): Promise<{
                i.unit, i.unit_cost, i.total_cost,
                (SELECT a2.condition FROM assets a2 WHERE a2.id = i.id LIMIT 1) AS asset_condition
         FROM inventory i
-        WHERE i.delivery_kind = 'asset'
+        WHERE i.deleted_at IS NULL
+          AND i.delivery_kind = 'asset'
           AND EXISTS (
             SELECT 1
             FROM delivery_items di

@@ -656,14 +656,16 @@ export const getDashboardStats = cache(async function getDashboardStats(
                       AND dv.doc_id = d.id
                   ))
               + (SELECT COUNT(*) FROM inventory s
-                WHERE NOT EXISTS (
+                WHERE s.deleted_at IS NULL
+                  AND NOT EXISTS (
                   SELECT 1 FROM document_views dv
                   WHERE dv.viewer_id = ${me}::uuid
                     AND dv.doc_type = 'stock'
                     AND dv.doc_id = s.id
                 ))
               + (SELECT COUNT(*) FROM assets a
-                WHERE NOT EXISTS (
+                WHERE a.deleted_at IS NULL
+                  AND NOT EXISTS (
                   SELECT 1 FROM document_views dv
                   WHERE dv.viewer_id = ${me}::uuid
                     AND dv.doc_type = 'asset'

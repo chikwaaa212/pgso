@@ -135,10 +135,10 @@ export async function getIssueFilterOptions(): Promise<string[]> {
     try {
       const [a, s] = await Promise.all([
         prisma.$queryRaw<Array<{ category: string | null }>>`
-          SELECT DISTINCT category FROM assets WHERE category IS NOT NULL ORDER BY 1 LIMIT 200`
+          SELECT DISTINCT category FROM assets WHERE deleted_at IS NULL AND category IS NOT NULL ORDER BY 1 LIMIT 200`
           .catch(() => []),
         prisma.$queryRaw<Array<{ category: string | null }>>`
-          SELECT DISTINCT category FROM inventory WHERE category IS NOT NULL ORDER BY 1 LIMIT 200`
+          SELECT DISTINCT category FROM inventory WHERE deleted_at IS NULL AND category IS NOT NULL ORDER BY 1 LIMIT 200`
           .catch(() => []),
       ])
       const set = new Map<string, string>()

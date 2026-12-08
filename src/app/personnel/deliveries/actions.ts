@@ -97,8 +97,9 @@ async function allocateFreshCodes(
  *
  * Asset deliveries: the account code is an optional manual entry. A provided
  * code is kept as typed (trimmed/uppercased) and a blank stays blank — the
- * system never generates an asset code behind the user's back. Duplicate or
- * already-used values are rejected instead of silently replaced.
+ * system never generates an asset code behind the user's back. Account codes
+ * are NOT unique: the same code may repeat on other lines, other deliveries,
+ * or existing records, so no duplicate check is applied.
  */
 async function resolveItemCodes(
   kind: AccountCodeKind,
@@ -114,14 +115,16 @@ async function resolveItemCodes(
 
     for (const raw of submitted) {
       const code = (raw ?? '').trim().toUpperCase()
-      const usable = manual ? code.length > 0 : isAccountCode(kind, code)
+      // Manual asset codes are user-owned and may repeat — keep them as typed.
+      if (manual) {
+        codes.push(code)
+        continue
+      }
+      const usable = isAccountCode(kind, code)
       if (!usable) {
         codes.push('')
-        if (!manual) missing.push(codes.length - 1)
+        missing.push(codes.length - 1)
       } else if (claimed.has(code)) {
-        if (manual) {
-          return { error: `Account code "${code}" is used twice in this delivery.` }
-        }
         codes.push('')
         missing.push(codes.length - 1)
       } else {
@@ -130,8 +133,9 @@ async function resolveItemCodes(
       }
     }
 
-    // Only the submitted codes need a collision check (one small lookup).
-    if (claimed.size > 0) {
+    // Only system-generated stock codes need a collision check (one small
+    // lookup). Manual asset codes are deliberately allowed to duplicate.
+    if (!manual && claimed.size > 0) {
       const batch = [...claimed]
       const [deliveryRows, itemRows] = await Promise.all([
         prisma.delivery.findMany({
@@ -156,9 +160,6 @@ async function resolveItemCodes(
       )
       for (let i = 0; i < codes.length; i += 1) {
         if (codes[i] && used.has(codes[i])) {
-          if (manual) {
-            return { error: `Account code "${codes[i]}" is already in use.` }
-          }
           codes[i] = ''
           missing.push(i)
         }
@@ -228,9 +229,10 @@ export async function logDelivery(
     return { error: 'Choose whether this delivery is for Stocks or Assets.' }
   }
 
-  // Account codes are generated per delivered item below, after the item
+  // Account codes are resolved per delivered item below, after the item
   // lines are validated. The delivery keeps the first item's code for the
-  // receipt, while every item stores its own unique code.
+  // receipt. Stock lines get system codes (unique); asset lines keep the
+  // user's code, which is allowed to repeat.
 
   // Assets are catalog-driven (title → type); stocks are header-driven
   // (code + title + type all come from Super Admin → Master Data → Stock
@@ -438,8 +440,8 @@ export async function logDelivery(
               create: parsedItems.map((item) => ({
                 item_name: item.description,
                 item_description: item.itemDescription || null,
-                // Optional asset codes stay NULL when blank (the column is
-                // unique — repeated empty strings would collide).
+                // Optional asset codes stay NULL when blank; account codes are
+                // not unique, so repeated codes are stored as-is.
                 item_code: item.itemCode || null,
                 unit: item.unit,
                 quantity: item.quantity,

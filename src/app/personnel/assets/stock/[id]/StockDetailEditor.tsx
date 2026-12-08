@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useState, useTransition } from "react";
 import Link from "next/link";
-import { Info, Loader2, Save, Tag, X } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Info, Loader2, Save, Tag, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -11,7 +12,8 @@ import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/toaster";
 import { AssetUnitsList } from "@/components/personnel/AssetUnitsList";
 import { patchRowInPage } from "@/lib/list-patch";
-import { updateStock, type EditState, type StockRow } from "../../actions";
+import { CLIENT_CACHE_KEYS, bustClientCache } from "@/lib/client-cache";
+import { updateStock, deleteStockRecord, type EditState, type StockRow } from "../../actions";
 import styles from "../../../dashboard/page.module.css";
 import assetStyles from "../../page.module.css";
 import qr from "@/app/personnel/issues/qr-record.module.css";
@@ -206,8 +208,10 @@ export function StockDetailEditor({
   crumbBase?: string;
 }) {
   const { toast } = useToast();
+  const router = useRouter();
   const [isEditing, setIsEditing] = useState(false);
   const [isPending, startTransition] = useTransition();
+  const [isDeleting, startDelete] = useTransition();
   // Optimistic overlay: submitted values paint instantly (<100ms feel);
   // rolled back on failure, kept on success. Cleared on record change.
   const [optimistic, setOptimistic] = useState<Record<string, string | null> | null>(null);
@@ -219,6 +223,35 @@ export function StockDetailEditor({
     () => (optimistic ? ({ ...stock, ...optimistic } as StockRow) : stock),
     [stock, optimistic]
   );
+
+  const handleDelete = () => {
+    if (isDeleting) return;
+    const ok = window.confirm(
+      "Delete this stock item? It is removed from every list and picker, but its history stays in the database."
+    );
+    if (!ok) return;
+    startDelete(async () => {
+      const result = await deleteStockRecord(stock.id);
+      if (result.success) {
+        bustClientCache([
+          CLIENT_CACHE_KEYS.assets,
+          CLIENT_CACHE_KEYS.inventory,
+          CLIENT_CACHE_KEYS.adminAssets,
+          CLIENT_CACHE_KEYS.adminInventory,
+          CLIENT_CACHE_KEYS.dashboard,
+        ]);
+        toast({ title: "Stock deleted", variant: "success" });
+        router.push(backHref ?? "/personnel/assets");
+        router.refresh();
+      } else {
+        toast({
+          title: "Could not delete",
+          description: result.error,
+          variant: "error",
+        });
+      }
+    });
+  };
 
   const handleSubmit = (formData: FormData) => {
     const overrides: Record<string, string | null> = {};
@@ -312,6 +345,24 @@ export function StockDetailEditor({
               onClick={() => setIsEditing(true)}
             >
               Edit
+            </Button>
+          ) : null}
+          {!readOnly ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="gap-1.5 border-red-200 text-red-600 hover:bg-red-50"
+              disabled={isDeleting}
+              onClick={handleDelete}
+              title="Delete this stock item"
+            >
+              {isDeleting ? (
+                <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+              ) : (
+                <Trash2 size={14} aria-hidden="true" />
+              )}
+              Delete
             </Button>
           ) : null}
         </div>

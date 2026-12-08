@@ -47,6 +47,7 @@ export async function GET(
             location: true,
             unit: true,
             date_acquired: true,
+            deleted_at: true,
           },
         },
         inventory: {
@@ -56,12 +57,17 @@ export async function GET(
             category: true,
             location: true,
             unit: true,
+            deleted_at: true,
           },
         },
       },
     });
 
     if (!unit) return json({ error: "Unit not found" }, 404);
+    // A soft-deleted parent hides its pieces from the public scanner.
+    if (unit.asset?.deleted_at || unit.inventory?.deleted_at) {
+      return json({ error: "Unit not found" }, 404);
+    }
 
     const parent = unit.asset ?? unit.inventory;
     const tag: PublicAssetTag = {

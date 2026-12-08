@@ -193,7 +193,9 @@ export async function getInventoryStats(
     const zeros = { skus: 0, units: 0, low: 0, critical: 0, out: 0, none: 0 }
     try {
       const { Prisma } = await import('@prisma/client')
-      const conds: InstanceType<typeof Prisma.Sql>[] = []
+      const conds: InstanceType<typeof Prisma.Sql>[] = [
+        Prisma.sql`deleted_at IS NULL`,
+      ]
       if (passedOnly) conds.push(passedSourceSql(Prisma))
       if (kind === 'stock') {
         // Directly added lines are stock too (no delivery to take a kind from).
@@ -252,10 +254,10 @@ export async function getInventoryFilterOptions(): Promise<{ kinds: string[]; ac
     try {
       const [kinds, codes] = await Promise.all([
         prisma.$queryRaw<Array<{ delivery_kind: string | null }>>`
-          SELECT DISTINCT delivery_kind FROM inventory WHERE delivery_kind IS NOT NULL ORDER BY 1 LIMIT 50`
+          SELECT DISTINCT delivery_kind FROM inventory WHERE deleted_at IS NULL AND delivery_kind IS NOT NULL ORDER BY 1 LIMIT 50`
           .catch(() => []),
         prisma.$queryRaw<Array<{ account_code: string | null }>>`
-          SELECT DISTINCT account_code FROM inventory WHERE account_code IS NOT NULL ORDER BY 1 LIMIT 500`
+          SELECT DISTINCT account_code FROM inventory WHERE deleted_at IS NULL AND account_code IS NOT NULL ORDER BY 1 LIMIT 500`
           .catch(() => []),
       ])
       return {
@@ -311,7 +313,9 @@ export async function getInventoryPage(
   try {
     const { Prisma } = await import('@prisma/client')
     const like = q ? `%${q}%` : null
-    const conds: InstanceType<typeof Prisma.Sql>[] = []
+    const conds: InstanceType<typeof Prisma.Sql>[] = [
+      Prisma.sql`deleted_at IS NULL`,
+    ]
     if (passedOnly) conds.push(passedSourceSql(Prisma))
     if (kind === 'stock') {
       // Directly added lines are stock too (no delivery to take a kind from).

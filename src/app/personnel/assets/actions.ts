@@ -693,13 +693,13 @@ export async function getAssetFilterOptions(): Promise<{
     try {
       const [statuses, conditions, units, categories] = await Promise.all([
         prisma.$queryRaw<Array<{ v: string | null }>>`
-          SELECT DISTINCT status AS v FROM assets WHERE status IS NOT NULL ORDER BY 1 LIMIT 100`
+          SELECT DISTINCT status AS v FROM assets WHERE deleted_at IS NULL AND status IS NOT NULL ORDER BY 1 LIMIT 100`
           .catch(() => []),
         prisma.$queryRaw<Array<{ v: string | null }>>`
-          SELECT DISTINCT condition AS v FROM assets WHERE condition IS NOT NULL ORDER BY 1 LIMIT 100`
+          SELECT DISTINCT condition AS v FROM assets WHERE deleted_at IS NULL AND condition IS NOT NULL ORDER BY 1 LIMIT 100`
           .catch(() => []),
         prisma.$queryRaw<Array<{ v: string | null }>>`
-          SELECT DISTINCT unit AS v FROM assets WHERE unit IS NOT NULL ORDER BY 1 LIMIT 100`
+          SELECT DISTINCT unit AS v FROM assets WHERE deleted_at IS NULL AND unit IS NOT NULL ORDER BY 1 LIMIT 100`
           .catch(() => []),
         getCategories().catch(() => [] as string[]),
       ])
@@ -794,7 +794,9 @@ export async function getUnifiedAssetsPage(
 
         const like = q !== '' ? `%${escapeLike(q)}%` : null
 
-        const assetConds: InstanceType<typeof Prisma.Sql>[] = []
+        const assetConds: InstanceType<typeof Prisma.Sql>[] = [
+          Prisma.sql`a.deleted_at IS NULL`,
+        ]
         if (status !== 'all') assetConds.push(Prisma.sql`lower(a.status) = ${status}`)
         if (condition !== 'all')
           assetConds.push(
@@ -802,7 +804,9 @@ export async function getUnifiedAssetsPage(
           )
         if (unit !== 'all') assetConds.push(Prisma.sql`lower(a.unit) = ${unit}`)
         if (category !== 'all') assetConds.push(Prisma.sql`lower(a.category) = ${category}`)
-        const stockConds: InstanceType<typeof Prisma.Sql>[] = []
+        const stockConds: InstanceType<typeof Prisma.Sql>[] = [
+          Prisma.sql`s.deleted_at IS NULL`,
+        ]
         if (status !== 'all')
           stockConds.push(Prisma.sql`lower(COALESCE((SELECT a2.status FROM assets a2 WHERE a2.id = s.id LIMIT 1), 'available')) = ${status}`)
         if (condition !== 'all')
@@ -2309,21 +2313,10 @@ export async function createAsset(
     };
 
   // Optional: admins/personnel may type the code themselves. It is left blank
-  // when unknown and can be filled in later on the asset detail page.
+  // when unknown and can be filled in later on the asset detail page. Account
+  // codes are NOT unique — the same code may appear on many assets — so no
+  // duplicate check is applied here.
   const accountCode = get("account_code");
-  if (accountCode) {
-    const duplicate = await prisma.asset.findFirst({
-      where: {
-        OR: [{ account_code: accountCode }, { property_number: accountCode }],
-      },
-      select: { id: true },
-    });
-    if (duplicate)
-      return {
-        success: false,
-        error: `ACCOUNT CODE "${accountCode}" is already used by another asset.`,
-      };
-  }
 
   const unitRaw = get("unit");
   let unit: string | null = null;
@@ -2376,9 +2369,21 @@ export async function createAsset(
         return { success: false, error: `PROPERTY No. "${qrCode}" already exists.` };
     }
 
+    // `property_number` is a legacy mirror of the account code and must stay
+    // unique. Account codes themselves may repeat, so only mirror the code
+    // when no other asset already holds it as its property number.
+    let propertyNumber: string | null = accountCode;
+    if (accountCode) {
+      const taken = await prisma.asset.findFirst({
+        where: { property_number: accountCode },
+        select: { id: true },
+      });
+      if (taken) propertyNumber = null;
+    }
+
     const created = await prisma.asset.create({
       data: {
-        property_number: accountCode,
+        property_number: propertyNumber,
         account_code: accountCode,
         identifier: get("identifier"),
         account_title: accountTitle,
@@ -3023,4 +3028,205 @@ export async function importAssetsFromExcel(
     }).catch(() => {})
   ).catch(() => {});
   return { success: true, created, updated, skipped, masterDataCreated, errors: errors.slice(0, 20), matched };
+}
+
+// ── Soft delete ────────────────────────────────────────────────────────────
+//
+// Assets and stock rows are never hard-deleted from the UI: `deleted_at` hides
+// them from every registry, ledger, pick-list, report, and scan while the
+// record (and its history) stays in the database. Deleting is blocked while an
+// item is in someone's hand or tied to an open request/repair ticket.
+
+export interface DeleteRecordState {
+  success?: boolean;
+  error?: string;
+}
+
+const OPEN_REQUEST_STATUSES = ['pending', 'approved'];
+const OPEN_REPAIR_STATUSES = ['pending', 'in progress', 'ongoing', 'in_progress'];
+const ASSIGNED_UNIT_STATUSES = ['assigned', 'in use', 'issued'];
+
+/** Guards shared by assets and stock rows: nothing may be in use. */
+async function describeDeleteBlocker(
+  kind: 'asset' | 'stock',
+  id: string
+): Promise<{ blocker: string | null; assignedTo: string | null }> {
+  if (kind === 'asset') {
+    const row = await prisma.asset.findUnique({
+      where: { id },
+      select: { assigned_to: true, status: true },
+    });
+    if (!row) return { blocker: 'not-found', assignedTo: null };
+
+    const [assignedUnits, openRepair, openRequest, openRequestItem] = await Promise.all([
+      prisma.assetUnit.count({
+        where: {
+          asset_id: id,
+          OR: [
+            { assigned_to: { not: null } },
+            { status: { in: ASSIGNED_UNIT_STATUSES } },
+          ],
+        },
+      }),
+      prisma.repair.count({
+        where: { asset_id: id, status: { notIn: [...OPEN_REPAIR_STATUSES, 'completed', 'cancelled', 'closed'] } },
+      }),
+      prisma.request.count({
+        where: { asset_id: id, status: { in: OPEN_REQUEST_STATUSES } },
+      }),
+      prisma.requestItem.count({
+        where: { asset_id: id, request: { status: { in: OPEN_REQUEST_STATUSES } } },
+      }),
+    ])
+
+    if (row.assigned_to) return { blocker: 'assigned', assignedTo: row.assigned_to }
+    if (assignedUnits > 0) return { blocker: 'units', assignedTo: null }
+    if (openRepair > 0) return { blocker: 'repair', assignedTo: null }
+    if (openRequest + openRequestItem > 0) return { blocker: 'request', assignedTo: null }
+    return { blocker: null, assignedTo: null }
+  }
+
+  const row = await prisma.inventoryItem.findUnique({
+    where: { id },
+    select: { id: true },
+  })
+  if (!row) return { blocker: 'not-found', assignedTo: null }
+  const assignedUnits = await prisma.assetUnit.count({
+    where: {
+      inventory_id: id,
+      OR: [{ assigned_to: { not: null } }, { status: { in: ASSIGNED_UNIT_STATUSES } }],
+    },
+  })
+  if (assignedUnits > 0) return { blocker: 'units', assignedTo: null }
+  return { blocker: null, assignedTo: null }
+}
+
+function deleteBlockerMessage(blocker: string | null): string | null {
+  switch (blocker) {
+    case 'not-found':
+      return 'This record no longer exists.'
+    case 'assigned':
+      return 'This item is currently assigned. Return it first, then delete.'
+    case 'units':
+      return 'One of its tracked pieces is assigned or issued. Return it first, then delete.'
+    case 'repair':
+      return 'This asset has an open repair ticket. Close it before deleting.'
+    case 'request':
+      return 'This asset is on an open request. Resolve the request before deleting.'
+    default:
+      return null
+  }
+}
+
+/** Soft-delete one asset (plus the same-id inventory lot, if mirrored). */
+export async function deleteAssetRecord(id: string): Promise<DeleteRecordState> {
+  let actorId: string | null = null
+  try {
+    const { requirePersonnelScope } = await import('@/lib/personnel-scope')
+    ;({ userId: actorId } = await requirePersonnelScope())
+    if (!id) return { error: 'Missing asset id.' }
+
+    const { blocker, assignedTo } = await describeDeleteBlocker('asset', id)
+    const message = deleteBlockerMessage(blocker)
+    if (message) return { error: message }
+    if (assignedTo) return { error: deleteBlockerMessage('assigned') ?? 'Assigned.' }
+
+    const before = await prisma.asset.findUnique({
+      where: { id },
+      select: { id: true, account_code: true, article: true, qr_code: true },
+    })
+
+    // A passed inspection can mirror the same id into `inventory`; hide both so
+    // the record cannot reappear through the stock branch of the registry.
+    // Tracked pieces are left in place — history keeps its item codes, and the
+    // parent stays hidden so they never surface in a list, picker, or scan.
+    const deletedAt = new Date()
+    await prisma.$transaction([
+      prisma.asset.update({ where: { id }, data: { deleted_at: deletedAt } }),
+      prisma.inventoryItem.updateMany({ where: { id }, data: { deleted_at: deletedAt } }),
+    ])
+
+    void import('@/lib/audit')
+      .then((m) =>
+        m.writeAuditLog({
+          userId: actorId!,
+          action: 'asset:delete',
+          module: 'assets',
+          details: {
+            purpose: `Delete asset ${before?.account_code ?? id.slice(0, 8)}`,
+            summary: `Soft-deleted asset ${before?.account_code ?? before?.article ?? id}`,
+            reference_id: id,
+          },
+        })
+      )
+      .catch(() => {})
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : 'Failed to delete the asset.'
+    return { error: msg.startsWith('Forbidden') ? 'Forbidden: Personnel only.' : msg }
+  }
+  revalidatePath('/personnel/assets')
+  revalidatePath('/personnel/dashboard')
+  revalidatePath('/super-admin/assets')
+  revalidatePath('/super-admin/dashboard')
+  return { success: true }
+}
+
+/** Soft-delete one stock (inventory) row and its same-id asset mirror. */
+export async function deleteStockRecord(id: string): Promise<DeleteRecordState> {
+  let actorId: string | null = null
+  try {
+    const { requirePersonnelScope } = await import('@/lib/personnel-scope')
+    ;({ userId: actorId } = await requirePersonnelScope())
+    if (!id) return { error: 'Missing stock id.' }
+
+    const { blocker } = await describeDeleteBlocker('stock', id)
+    const message = deleteBlockerMessage(blocker)
+    if (message) return { error: message }
+
+    // Stock lots share their id with the registry asset row that carries
+    // condition/status, so the same in-use guards apply.
+    const linkedAsset = await prisma.asset.findUnique({ where: { id }, select: { id: true } })
+    if (linkedAsset) {
+      const { blocker: assetBlocker } = await describeDeleteBlocker('asset', id)
+      const assetMessage = deleteBlockerMessage(assetBlocker)
+      if (assetMessage) return { error: assetMessage }
+    }
+
+    const before = await prisma.inventoryItem.findUnique({
+      where: { id },
+      select: { id: true, item_name: true, account_code: true },
+    })
+
+    // Tracked pieces are kept for history; their parent is hidden everywhere.
+    const deletedAt = new Date()
+    await prisma.$transaction([
+      prisma.inventoryItem.update({ where: { id }, data: { deleted_at: deletedAt } }),
+      prisma.asset.updateMany({ where: { id }, data: { deleted_at: deletedAt } }),
+    ])
+
+    void import('@/lib/audit')
+      .then((m) =>
+        m.writeAuditLog({
+          userId: actorId!,
+          action: 'inventory:delete',
+          module: 'inventory',
+          details: {
+            purpose: `Delete stock ${before?.item_name ?? id.slice(0, 8)}`,
+            summary: `Soft-deleted stock ${before?.item_name ?? before?.account_code ?? id}`,
+            reference_id: id,
+          },
+        })
+      )
+      .catch(() => {})
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : 'Failed to delete the stock item.'
+    return { error: msg.startsWith('Forbidden') ? 'Forbidden: Personnel only.' : msg }
+  }
+  revalidatePath('/personnel/stocks')
+  revalidatePath('/personnel/assets')
+  revalidatePath('/personnel/dashboard')
+  revalidatePath('/super-admin/stocks')
+  revalidatePath('/super-admin/assets')
+  revalidatePath('/super-admin/dashboard')
+  return { success: true }
 }

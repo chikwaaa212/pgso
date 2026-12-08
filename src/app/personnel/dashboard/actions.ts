@@ -89,11 +89,11 @@ export async function getOperationsStats(
           (SELECT COUNT(*) FROM requests WHERE status = 'pending')::bigint AS pending_requests,
           (SELECT COUNT(*) FROM repairs WHERE status = 'pending')::bigint AS pending_repairs,
           (SELECT COUNT(*) FROM repairs WHERE status = 'in_progress')::bigint AS in_progress_repairs,
-          (SELECT COUNT(*) FROM assets)::bigint AS total_assets,
-          (SELECT COUNT(*) FROM inventory)::bigint AS total_skus,
+          (SELECT COUNT(*) FROM assets WHERE deleted_at IS NULL)::bigint AS total_assets,
+          (SELECT COUNT(*) FROM inventory WHERE deleted_at IS NULL)::bigint AS total_skus,
           (SELECT COUNT(*) FROM issuance_records)::bigint AS total_issuances,
-          (SELECT COUNT(*) FROM inventory WHERE quantity <= 0)::bigint AS out_count,
-          (SELECT COUNT(*) FROM inventory WHERE quantity > 0 AND reorder_threshold IS NOT NULL AND quantity <= reorder_threshold)::bigint AS low_count`
+          (SELECT COUNT(*) FROM inventory WHERE deleted_at IS NULL AND quantity <= 0)::bigint AS out_count,
+          (SELECT COUNT(*) FROM inventory WHERE deleted_at IS NULL AND quantity > 0 AND reorder_threshold IS NOT NULL AND quantity <= reorder_threshold)::bigint AS low_count`
       : prisma.$queryRaw<OpsCounts[]>`
         SELECT
           (SELECT COUNT(*) FROM deliveries WHERE received_by = ${me}::uuid)::bigint AS total_deliveries,
@@ -103,11 +103,11 @@ export async function getOperationsStats(
           (SELECT COUNT(*) FROM requests WHERE status = 'pending' AND recipient_id = ${me}::uuid)::bigint AS pending_requests,
           (SELECT COUNT(*) FROM repairs WHERE status = 'pending' AND created_by = ${me}::uuid)::bigint AS pending_repairs,
           (SELECT COUNT(*) FROM repairs WHERE status = 'in_progress' AND created_by = ${me}::uuid)::bigint AS in_progress_repairs,
-          (SELECT COUNT(*) FROM assets)::bigint AS total_assets,
-          (SELECT COUNT(*) FROM inventory)::bigint AS total_skus,
+          (SELECT COUNT(*) FROM assets WHERE deleted_at IS NULL)::bigint AS total_assets,
+          (SELECT COUNT(*) FROM inventory WHERE deleted_at IS NULL)::bigint AS total_skus,
           (SELECT COUNT(*) FROM issuance_records WHERE created_by = ${me}::uuid)::bigint AS total_issuances,
-          (SELECT COUNT(*) FROM inventory WHERE quantity <= 0)::bigint AS out_count,
-          (SELECT COUNT(*) FROM inventory WHERE quantity > 0 AND reorder_threshold IS NOT NULL AND quantity <= reorder_threshold)::bigint AS low_count`
+          (SELECT COUNT(*) FROM inventory WHERE deleted_at IS NULL AND quantity <= 0)::bigint AS out_count,
+          (SELECT COUNT(*) FROM inventory WHERE deleted_at IS NULL AND quantity > 0 AND reorder_threshold IS NOT NULL AND quantity <= reorder_threshold)::bigint AS low_count`
     const [countRows, totalDocuments] = await Promise.all([
       countsQuery.catch(() => null),
       // Same "unviewed documents" notion as the sidebar badge so the
