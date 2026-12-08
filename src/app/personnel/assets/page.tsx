@@ -686,7 +686,7 @@ export default function PersonnelAssetsPage() {
                         </td>
                         <td
                           className={assetStyles.cTitle}
-                          title={[a.account_title, a.account_name ?? a.description]
+                          title={[a.account_title, a.description ?? a.article]
                             .filter(Boolean)
                             .join(" — ")}
                         >
@@ -695,7 +695,7 @@ export default function PersonnelAssetsPage() {
                               {a.account_title ?? label(a.article)}
                             </span>
                             <span className={assetStyles.titleDesc}>
-                              {a.account_name ?? a.description ?? "—"}
+                              {a.description ?? a.article ?? "—"}
                             </span>
                           </span>
                         </td>
