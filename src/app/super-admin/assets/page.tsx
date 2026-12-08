@@ -617,7 +617,7 @@ export default function SuperAdminAssetsPage() {
                 <thead>
                   <tr>
                     <th className={assetStyles.cCode}>Account Code</th>
-                    <th className={assetStyles.cTitle}>Asset Title</th>
+                    <th className={assetStyles.cTitle}>Account Title</th>
                     <th className={assetStyles.cQty}>Qty Available</th>
                     <th className={assetStyles.cAvailability}>Condition</th>
                     <th className={assetStyles.cAssignee}>Assigned to</th>
@@ -692,11 +692,17 @@ export default function SuperAdminAssetsPage() {
                         </td>
                         <td
                           className={assetStyles.cTitle}
-                          title={`${a.article ?? ""} — ${a.description ?? ""}`}
+                          title={[a.account_title, a.account_name ?? a.description]
+                            .filter(Boolean)
+                            .join(" — ")}
                         >
                           <span className={assetStyles.titleCell}>
-                            <span className={assetStyles.titleMain}>{label(a.article)}</span>
-                            <span className={assetStyles.titleDesc}>{a.description ?? "—"}</span>
+                            <span className={assetStyles.titleMain}>
+                              {a.account_title ?? label(a.article)}
+                            </span>
+                            <span className={assetStyles.titleDesc}>
+                              {a.account_name ?? a.description ?? "—"}
+                            </span>
                           </span>
                         </td>
                         <td className={assetStyles.cQty}>

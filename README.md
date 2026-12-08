@@ -216,7 +216,7 @@ The personnel portal is the operational core of the system.
 
 - Asset registry with property number, QR code, account code/title, article, description, quantity, unit, dates, costs, location, condition, status, end user, vehicle details, and funding references.
 - Add a single asset.
-- **Import Excel** using the 34-column asset template.
+- **Import Excel** using the 34-column asset template. Confirming closes the dialog and the import continues in the background with a bottom-right progress card, so you can keep working on other pages.
 - Custom columns can be defined and filled per asset.
 - Asset detail page for viewing and editing.
 - QR code generation and display.

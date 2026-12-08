@@ -447,7 +447,7 @@ This is the rule that prevents phantom inventory and overpayment. A short delive
 **What you can do — add assets**
 
 - **Add asset** — create one asset with the full form.
-- **Import Excel** — upload the official 34-column asset template to add many assets at once.
+- **Import Excel** — upload the official 34-column asset template to add many assets at once. After you confirm, the dialog closes and a bottom-right card tracks the import while you continue working on other pages.
 - **Add custom column** — define an extra field (for example, “Warranty expiry”) and fill it per asset.
 - **Edit** — update details on an existing asset.
 - **QR icon** — display the asset’s QR code.

@@ -1273,7 +1273,7 @@
   text-align: left;
 }
 
-/* Asset Title takes the widest data share and truncates with an ellipsis. */
+/* Account Title takes the widest data share and truncates with an ellipsis. */
 .cTitle {
   width: 20%;
   text-align: left;
@@ -1371,7 +1371,7 @@
   }
 }
 
-/* Asset Title: one line each, ellipsis when long. */
+/* Account Title: one line each, ellipsis when long. */
 .titleCell {
   display: flex;
   flex-direction: column;

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -23,14 +23,11 @@ import {
 import { useToast } from "@/components/ui/toaster";
 import {
   createAsset,
-  importAssetsFromExcel,
   type CreateAssetState,
-  type ImportAssetsState,
   type UnifiedAssetRow,
 } from "./actions";
+import { startAssetImport } from "@/lib/asset-import-job";
 import { useMasterData } from "@/hooks/use-master-data";
-import { CLIENT_CACHE_KEYS, bustClientCache } from "@/lib/client-cache";
-import { resourcePrefix } from "@/lib/query-keys";
 import { DatePicker } from "@/components/ui/date-picker";
 import { cn } from "@/lib/utils";
 import { classifyCondition } from "@/lib/reporting";
@@ -639,47 +636,37 @@ export function ImportAssetsDialog({
   triggerClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const [pending, startTransition] = useTransition();
-  const [result, setResult] = useState<ImportAssetsState | null>(null);
   const [fileName, setFileName] = useState("");
   const formRef = useRef<HTMLFormElement>(null);
+  const mountedRef = useRef(true);
   const { toast } = useToast();
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   function submit(formData: FormData) {
-    setResult(null);
-    startTransition(async () => {
-      const res = await importAssetsFromExcel({} as ImportAssetsState, formData);
-      setResult(res);
-      if (res.success) {
-        // Imports now save unknown codes to Master Data — drop the cached
-        // catalog so new codes show up in the pickers right away.
-        bustClientCache([
-          "pgso:master-data:active",
-          CLIENT_CACHE_KEYS.adminMasterData,
-          resourcePrefix("super-admin", "master-data"),
-        ]);
-        const parts = [
-          `${res.created ?? 0} new ${res.created === 1 ? "item" : "items"} added`,
-          (res.updated ?? 0) > 0 ? `${res.updated} existing ${res.updated === 1 ? "item" : "items"} updated` : "",
-          (res.masterDataCreated ?? 0) > 0
-            ? `${res.masterDataCreated} new Master Data ${res.masterDataCreated === 1 ? "code" : "codes"} saved`
-            : "",
-          res.skipped ? `${res.skipped} ${res.skipped === 1 ? "row" : "rows"} skipped — see the notes below` : "",
-        ].filter(Boolean);
+    // Close the dialog right away and let the job run in the background, so
+    // the user can keep working or move to another page. Progress and the
+    // final summary appear in the bottom-right card.
+    void startAssetImport(formData, {
+      onSuccess: () => {
+        if (mountedRef.current) onSuccess?.();
+      },
+    }).then((started) => {
+      if (!started && mountedRef.current) {
         toast({
-          title: "Import finished",
-          description: `${parts.join(" · ")}.`,
-          variant: "success",
-        });
-        onSuccess?.();
-      } else if (res.error) {
-        toast({
-          title: "Import needs attention",
-          description: "Nothing was saved yet. Please read the message below for what to fix.",
-          variant: "error",
+          title: "An import is already running",
+          description: "Wait for the current import to finish, then try again.",
         });
       }
     });
+    setOpen(false);
+    setFileName("");
+    formRef.current?.reset();
   }
 
   return (
@@ -696,10 +683,7 @@ export function ImportAssetsDialog({
         open={open}
         onOpenChange={(v) => {
           setOpen(v);
-          if (!v) {
-            setResult(null);
-            setFileName("");
-          }
+          if (!v) setFileName("");
         }}
       >
         <DialogContent className="pgso-no-scrollbar max-h-[90dvh] overflow-y-auto bg-white sm:max-w-xl dark:bg-white">
@@ -742,82 +726,26 @@ export function ImportAssetsDialog({
                 with one asset per row, and make sure every row has an ACCOUNT CODE.
                 Max file size is 10 MB.
               </p>
+              <p className="text-xs text-navy-600">
+                After you confirm, this window closes and the import keeps running
+                in the background — you can move to another page and keep working.
+              </p>
             </div>
-
-            {result?.error ? (
-              <div role="alert" className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800">
-                <p className="font-semibold">What happened</p>
-                <p className="mt-1">{result.error}</p>
-                {(result.errors?.length ?? 0) > 0 ? (
-                  <>
-                    <p className="mt-2 font-semibold">Row-by-row notes — what to fix</p>
-                    <ul className="mt-1 list-disc space-y-1 pl-5 text-xs">
-                      {result.errors!.map((m, i) => (
-                        <li key={i}>{m}</li>
-                      ))}
-                    </ul>
-                    <p className="mt-2 text-xs">
-                      Tip: fix only the rows listed above, save the file, and
-                      re-import it — correct rows will not be duplicated.
-                    </p>
-                  </>
-                ) : null}
-              </div>
-            ) : null}
-            {result?.success ? (
-              <div className="rounded-md border border-green-300 bg-green-50 px-3 py-2 text-sm text-green-900">
-                <p className="font-semibold">Import finished — here&apos;s what happened</p>
-                <p className="mt-1">
-                  {result.created ?? 0} new {(result.created ?? 0) === 1 ? "item" : "items"} added
-                  {(result.updated ?? 0) > 0 ? ` · ${result.updated} existing ${(result.updated ?? 0) === 1 ? "item" : "items"} updated` : ""}
-                  {(result.masterDataCreated ?? 0) > 0
-                    ? ` · ${result.masterDataCreated} new Master Data ${(result.masterDataCreated ?? 0) === 1 ? "code" : "codes"} saved`
-                    : ""}
-                  {(result.skipped ?? 0) > 0 ? ` · ${result.skipped} ${(result.skipped ?? 0) === 1 ? "row" : "rows"} skipped` : ""}
-                  .
-                </p>
-                {(result.errors?.length ?? 0) > 0 ? (
-                  <>
-                    <p className="mt-2 font-semibold">Skipped rows — what to do next</p>
-                    <ul className="mt-1 list-disc space-y-1 pl-5 text-xs">
-                      {result.errors!.map((m, i) => (
-                        <li key={i}>{m}</li>
-                      ))}
-                    </ul>
-                    <p className="mt-2 text-xs">
-                      Skipped rows were not lost. Fix only the rows above and
-                      re-import the file — items already added will not be duplicated.
-                    </p>
-                  </>
-                ) : (
-                  <p className="mt-1 text-xs">Every row was imported cleanly — no action needed.</p>
-                )}
-              </div>
-            ) : null}
 
             <DialogFooter>
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => setOpen(false)}
-                disabled={pending}
                 className="h-8 rounded-[4px] px-3.5 text-xs font-semibold"
               >
-                {result?.success ? "Close" : "Cancel"}
+                Cancel
               </Button>
               <Button
                 type="submit"
-                disabled={pending}
                 className="h-8 rounded-[4px] px-3.5 text-xs font-semibold"
               >
-                {pending ? (
-                  <>
-                    <Loader2 className="mr-1 size-4 animate-spin" />
-                    Importing…
-                  </>
-                ) : (
-                  "Import file"
-                )}
+                Import file
               </Button>
             </DialogFooter>
           </form>
@@ -826,3 +754,4 @@ export function ImportAssetsDialog({
     </>
   );
 }
+

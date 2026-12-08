@@ -7,6 +7,7 @@ import { Header } from "@/components/layout/header";
 import { ClientCacheManager } from "@/components/ClientCacheManager";
 import { ToastProvider } from "@/components/ui/toaster";
 import { Toaster } from "@/components/ui/sonner";
+import { AssetImportProgress } from "@/components/AssetImportProgress";
 import styles from "./LayoutClient.module.css";
 
 // Marketing footer is public-only and code-split, so Framer Motion never
@@ -63,6 +64,7 @@ export function LayoutClient({ children }: { children: React.ReactNode }) {
         {showFooter ? <Footer /> : null}
       </div>
       <Toaster position="top-right" duration={2000} closeButton />
+      <AssetImportProgress />
     </ToastProvider>
   );
 }
