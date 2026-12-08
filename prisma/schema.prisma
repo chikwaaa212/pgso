@@ -73,9 +73,10 @@ model PasswordResetVerification {
 model Asset {
   id                       String    @id @default(uuid()) @db.Uuid
   /// Legacy mirror of `account_code`. Account codes may repeat, so this is
-  /// intentionally NOT unique; `qr_code` is the real unique Property No.
+  /// intentionally NOT unique.
   property_number          String?   @db.VarChar
-  qr_code                  String?   @unique @db.VarChar
+  /// Property No./QR label. User-entered values may repeat too.
+  qr_code                  String?   @db.VarChar
   identifier               String?   @db.VarChar
   account_code             String?   @db.VarChar
   account_title            String?   @db.VarChar

@@ -161,7 +161,7 @@ PPMP planning now offers a `consumption` method that replaces the workbook-based
 
 | Capability | Evidence |
 |---|---|
-| Unique asset identifier | `Asset.qr_code` (Property No./QR) is `@unique`; `property_number` is a legacy mirror of the repeatable `account_code` and is not unique (`prisma/schema.prisma`) |
+| Unique asset identifier | The asset UUID is the only unique identity. `Asset.qr_code` (Property No./QR) and `property_number` (legacy mirror of `account_code`) are user-entered labels that may repeat (`prisma/schema.prisma`) |
 | QR generation | `src/lib/qrcode.ts` generates an SVG data URL. Asset tags encode `/personnel/assets/{id}`; stock tags encode `/personnel/assets/stock/{id}` |
 | QR display/printing | QR card in `src/app/personnel/assets/[id]/AssetDetailEditor.tsx`; QR modal in `src/app/super-admin/assets/page.tsx`; QR data URL returned by `getAsset()` / `getUnifiedAssetsPage()` |
 | QR scanner UI | `src/app/personnel/scan/page.tsx` and `src/components/QrScanner.tsx` scan live camera frames via `jsQR` (camera-only) |
@@ -173,7 +173,7 @@ PPMP planning now offers a `consumption` method that replaces the workbook-based
 
 **Explanation**
 
-Asset identification by QR is implemented end to end: every asset has a unique QR/property number, the system generates a QR image that points to the asset’s live detail page, and the QR is displayed for printing or attachment. The in-app scanner resolves those tags into an identifying card, then offers the next action — log a repair, request a transfer, jump to the custody history, or request replenishment for stock — with the scanned asset and current holder prefilled. The public `/scan` route resolves tags read-only without login, and the super-admin portal has the same actions inside `/super-admin/*` (middleware blocks cross-portal paths).
+Asset identification by QR is implemented end to end: every asset has a QR tag generated from its unique record ID, the system generates a QR image that points to the asset’s live detail page, and the QR is displayed for printing or attachment. Property No./QR labels and account codes entered by users may repeat; the UUID keeps each asset distinct. The in-app scanner resolves those tags into an identifying card, then offers the next action — log a repair, request a transfer, jump to the custody history, or request replenishment for stock — with the scanned asset and current holder prefilled. The public `/scan` route resolves tags read-only without login, and the super-admin portal has the same actions inside `/super-admin/*` (middleware blocks cross-portal paths).
 
 **Remaining limitation (not a gap):** scanning is camera-only — there is no image-upload or paste box — and there is no offline/batch queue. Those are future-work conveniences, not requirements of the objective.
 

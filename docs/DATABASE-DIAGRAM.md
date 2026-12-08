@@ -40,7 +40,7 @@ erDiagram
     ASSET {
         uuid id PK
         varchar property_number
-        varchar qr_code UK
+        varchar qr_code
         varchar identifier
         varchar account_code
         varchar account_title
@@ -611,7 +611,8 @@ flowchart LR
    The same code may legitimately appear on many asset records and deliveries; only
    `account_catalog.account_code` is unique (one approved catalog entry per code).
    `assets.property_number` is a legacy mirror of the account code, so it is not
-   unique either; `assets.qr_code` remains the unique Property No./QR identity.
+   unique either. `assets.qr_code` (the Property No./QR label) is also not unique —
+   user-entered labels may repeat; the asset UUID is the only unique identity.
 5. **JSONB snapshots are intentional.** `inspections.iar_data`, `iar_records.iar_data`,
    and `issuance_records.issuance_data` are immutable copies of what was printed; they
    are not normalized into child tables.

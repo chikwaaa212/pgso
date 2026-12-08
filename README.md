@@ -1245,7 +1245,7 @@ Download templates from **Templates** (`/personnel/templates` or `/super-admin/t
 
 | Template | Format | Use |
 | --- | --- | --- |
-| Asset Import Template | XLSX | Bulk-load assets; 34 exact headers; account codes may repeat (same-code rows are saved as separate assets); unknown codes are saved to Master Data |
+| Asset Import Template | XLSX | Bulk-load assets; 34 exact headers; account codes and Property Nos. may repeat (same-value rows are saved as separate assets); unknown codes are saved to Master Data |
 | Account Catalog Import Template | XLSX | Super Admin only; 4 headers; existing codes updated |
 | Blank AIR Form (Appendix 62) | XLSX | Manual inspections |
 | PAR Form (Appendix 71) | XLS | Reference layout for PAR |

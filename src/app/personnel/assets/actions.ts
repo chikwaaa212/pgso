@@ -2360,17 +2360,11 @@ export async function createAsset(
   const condition = resolveAssetCondition(rawCondition, status);
 
   try {
-    if (qrCode) {
-      const dupQr = await prisma.asset.findUnique({
-        where: { qr_code: qrCode },
-        select: { id: true },
-      });
-      if (dupQr)
-        return { success: false, error: `PROPERTY No. "${qrCode}" already exists.` };
-    }
-
-    // `property_number` is a legacy mirror of the account code. Account codes
-    // may repeat, so the mirror repeats with them (the QR code stays unique).
+    // Account codes and Property No./QR labels may both repeat — the asset's
+    // UUID is the only unique identity. No duplicate-code check is applied.
+    //
+    // `property_number` is a legacy mirror of the account code, so it repeats
+    // along with it.
     const created = await prisma.asset.create({
       data: {
         property_number: accountCode,
@@ -2706,29 +2700,29 @@ export async function importAssetsFromExcel(
   };
 
   let created = 0;
-  let updated = 0;
+  // Kept in the result shape for compatibility; imports only add or skip rows.
+  const updated = 0;
   let skipped = 0;
   let masterDataCreated = 0;
   const errors: string[] = [];
-  const seenQr = new Set<string>();
 
   // Strict mode reference data, loaded once for the whole file.
   const catalogByCode = new Map(
     (await getActiveCatalogEntries()).map((e) => [e.code, e])
   );
 
-  // Existing assets, loaded once. Account codes may repeat (many assets can
-  // share one code), so candidates are grouped per code and each row is
+  // Existing assets, loaded once. Account codes and Property No./QR labels
+  // may both repeat, so candidates are grouped per value and each row is
   // handled independently:
   // - a new Account Code is saved to Master Data from the row's Title/Type;
   // - row identical to an existing record on every provided column →
   //   duplicate, skipped with a message;
-  // - otherwise the row is added — duplicate account codes create separate
-  //   assets instead of overwriting the first one.
+  // - otherwise the row is added — repeated codes/Property Nos. create
+  //   separate assets instead of overwriting the first one.
   // Imports never touch records unrelated to the file.
   type ImportEntry = { id: string; fields: Record<string, unknown> };
   const assetsByAccountCode = new Map<string, ImportEntry[]>();
-  const assetsByQr = new Map<string, ImportEntry>();
+  const assetsByQr = new Map<string, ImportEntry[]>();
   try {
     // Compare-fields only (was SELECT * full-table into memory).
     const rows = await prisma.asset.findMany({
@@ -2815,7 +2809,11 @@ export async function importAssetsFromExcel(
         list.push(entry);
         assetsByAccountCode.set(r.account_code, list);
       }
-      if (r.qr_code && !assetsByQr.has(r.qr_code)) assetsByQr.set(r.qr_code, entry);
+      if (r.qr_code) {
+        const list = assetsByQr.get(r.qr_code) ?? [];
+        list.push(entry);
+        assetsByQr.set(r.qr_code, list);
+      }
     }
   } catch (e) {
     console.error("[importAssetsFromExcel] preload assets", e);
@@ -2894,18 +2892,9 @@ export async function importAssetsFromExcel(
     // A disposed row is always unserviceable.
     const condition = resolveAssetCondition(rawCondition, status);
 
-    // PROPERTY No. is the unique QR identity: a repeat inside the file is
-    // skipped (first occurrence wins). An existing tag identifies the asset to
-    // update below, so it is not an error.
+    // PROPERTY No./QR and ACCOUNT CODE may both repeat; the asset UUID is the
+    // only unique identity. Repeated values are saved as separate assets.
     const qrCode = strVal(at(row, "PROPERTY No."));
-    if (qrCode) {
-      if (seenQr.has(qrCode)) {
-        skipped++;
-        errors.push(`Row ${i} (Property No. "${qrCode}"): not imported — this number appears twice in your file. What to do: we kept the first occurrence; please remove or correct the duplicate in your file and re-import this row only if needed.`);
-        continue;
-      }
-      seenQr.add(qrCode);
-    }
 
     const data = {
       account_code: accountCode,
@@ -2944,20 +2933,18 @@ export async function importAssetsFromExcel(
       qr_code: qrCode,
     };
 
-    // Full-row duplicate check: an account code may be shared by many assets,
-    // so a row is skipped only when it matches an existing record on every
-    // provided column. Blank cells carry no info and are excluded from the
-    // comparison. Any other row is added as a new asset, even when its account
-    // code repeats — imports never overwrite an unrelated asset.
+    // Full-row duplicate check: account codes and Property Nos. may each be
+    // shared by many assets, so a row is skipped only when it matches an
+    // existing record on every provided column. Blank cells carry no info and
+    // are excluded from the comparison. Any other row is added as a new asset,
+    // even when its codes repeat — imports never overwrite an unrelated asset.
     const parsed: Record<string, unknown> = { property_number: accountCode, ...data };
     const provided = (ASSET_COMPARE_FIELDS as readonly string[]).filter(
       (f) => parsed[f] !== null && parsed[f] !== undefined
     );
-    const qrEntry = qrCode ? assetsByQr.get(qrCode) : undefined;
     const candidates = assetsByAccountCode.get(accountCode) ?? [];
-    // With a Property No. the row targets that one asset; otherwise it may
-    // match any asset sharing the account code.
-    const exact = (qrEntry ? [qrEntry] : candidates).find((entry) =>
+    const qrCandidates = qrCode ? assetsByQr.get(qrCode) ?? [] : [];
+    const exact = [...candidates, ...qrCandidates].find((entry) =>
       provided.every((f) => valuesEqual(entry.fields[f], parsed[f]))
     );
     if (exact) {
@@ -2967,32 +2954,18 @@ export async function importAssetsFromExcel(
     }
 
     try {
-      if (qrEntry) {
-        // Same Property No. → correct that asset instead of duplicating it.
-        const updateData: Record<string, unknown> = {};
-        for (const f of provided) updateData[f] = parsed[f];
-        await prisma.asset.update({
-          where: { id: qrEntry.id },
-          data: updateData as Record<string, string | number | Date | null>,
-        });
-        qrEntry.fields = { ...qrEntry.fields, ...updateData };
-        if (!candidates.includes(qrEntry)) {
-          candidates.push(qrEntry);
-          assetsByAccountCode.set(accountCode, candidates);
-        }
-        await ensureAssetUnits(qrEntry.id, data.quantity, condition).catch(() => {});
-        updated++;
-      } else {
-        const createdRow = await prisma.asset.create({
-          data: { property_number: accountCode, ...data },
-        });
-        const entry = { id: createdRow.id, fields: parsed };
-        candidates.push(entry);
-        assetsByAccountCode.set(accountCode, candidates);
-        if (qrCode) assetsByQr.set(qrCode, entry);
-        await ensureAssetUnits(createdRow.id, data.quantity, condition).catch(() => {});
-        created++;
+      const createdRow = await prisma.asset.create({
+        data: { property_number: accountCode, ...data },
+      });
+      const entry = { id: createdRow.id, fields: parsed };
+      candidates.push(entry);
+      assetsByAccountCode.set(accountCode, candidates);
+      if (qrCode) {
+        qrCandidates.push(entry);
+        assetsByQr.set(qrCode, qrCandidates);
       }
+      await ensureAssetUnits(createdRow.id, data.quantity, condition).catch(() => {});
+      created++;
     } catch (e) {
       console.error(`[importAssetsFromExcel] row ${i}`, e);
       errors.push(`Row ${i} (Account Code "${accountCode}"): not saved — please check that quantities are whole numbers (0 or higher), costs are valid amounts, and dates are real dates, then re-import just this row. If it keeps failing, contact your Super Admin.`);
