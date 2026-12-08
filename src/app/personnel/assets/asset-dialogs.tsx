@@ -707,10 +707,12 @@ export function ImportAssetsDialog({
             <DialogTitle>Import assets from Excel</DialogTitle>
             <DialogDescription>
               Upload your filled-in template and we&apos;ll check each row for you.
-              New items are added, changed items are updated, and any Account
-              Code that isn&apos;t in Master Data yet is saved there automatically.
-              Rows that are already correct or need a fix are skipped with a
-              clear note telling you what to do next. Nothing is deleted by an
+              New items are added; a row that repeats an existing Property No.
+              updates that asset. Account Codes may repeat — rows that share a
+              code are saved as separate assets, not merged. Any code that
+              isn&apos;t in Master Data yet is saved there automatically. Rows
+              that are already correct or need a fix are skipped with a clear
+              note telling you what to do next. Nothing is deleted by an
               import.
             </DialogDescription>
           </DialogHeader>

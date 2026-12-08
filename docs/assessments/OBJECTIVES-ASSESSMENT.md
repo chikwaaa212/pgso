@@ -161,7 +161,7 @@ PPMP planning now offers a `consumption` method that replaces the workbook-based
 
 | Capability | Evidence |
 |---|---|
-| Unique asset identifier | `Asset.qr_code` is `@unique`; `property_number` is also unique (`prisma/schema.prisma`) |
+| Unique asset identifier | `Asset.qr_code` (Property No./QR) is `@unique`; `property_number` is a legacy mirror of the repeatable `account_code` and is not unique (`prisma/schema.prisma`) |
 | QR generation | `src/lib/qrcode.ts` generates an SVG data URL. Asset tags encode `/personnel/assets/{id}`; stock tags encode `/personnel/assets/stock/{id}` |
 | QR display/printing | QR card in `src/app/personnel/assets/[id]/AssetDetailEditor.tsx`; QR modal in `src/app/super-admin/assets/page.tsx`; QR data URL returned by `getAsset()` / `getUnifiedAssetsPage()` |
 | QR scanner UI | `src/app/personnel/scan/page.tsx` and `src/components/QrScanner.tsx` scan live camera frames via `jsQR` (camera-only) |

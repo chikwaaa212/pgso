@@ -40,7 +40,7 @@ This is a code-level audit, not a demo walkthrough. Where a claim is only true i
 | 8 | Descriptive analytics: inventory status, low stock, delayed transactions, workflow status, repairs, asset conditions, monthly/quarterly issuance | **Achieved — with a narrower meaning** — everything except **delayed-transaction** analytics |
 | 9 | Prescriptive analytics: replenish low stock, repair/dispose damaged assets, reassign underutilized assets, suggest quarterly PPMP quantities | **Partially achieved** — low-stock replenishment and PPMP quantity/cost advice exist; repair/dispose and reassignment advice do not |
 | 10 | Centralized encoding and updating of existing and new assets | **Achieved** |
-| 11 | Existing-asset encoding from PAR/ICS/AIR/Excel with required-field validation, property-number uniqueness, format validation, verification, and a unique QR code | **Achieved — with a narrower meaning** — validation and uniqueness are real; the QR is derived from the unique asset ID, not stored as a separate generated property number |
+| 11 | Existing-asset encoding from PAR/ICS/AIR/Excel with required-field validation, unique Property No./QR, format validation, verification, and a unique QR code | **Achieved — with a narrower meaning** — validation and QR uniqueness are real; the QR is derived from the unique asset ID, not stored as a separate generated property number |
 
 **Score:** 5 Achieved, 4 Achieved with a narrower meaning, 2 Partially achieved, 0 Not achieved.
 Nothing in the list is completely absent, but two bullets overstate what the system does.
@@ -270,7 +270,7 @@ The described mechanism is real, with these specifics:
 | Authorized PGSO personnel encode from reference records | Personnel-only server actions guarded by `requirePersonnelScope` |
 | Manual encoding of asset details | `createAsset` |
 | Required-field validation | ACCOUNT CODE and ARTICLE are required; quantities, cylinders, and costs must be non-negative and numeric; dates parsed |
-| Property-number uniqueness | Duplicate `property_number` and duplicate `qr_code` are rejected; `account_code` is intentionally not unique (the same code may repeat across records). Excel import reports duplicate property numbers within the file and against the database |
+| Property-number uniqueness | `qr_code` (the real Property No./QR) is unique; `property_number` is only a legacy mirror of `account_code`, so it is intentionally not unique. `account_code` may repeat across records, and Excel import saves rows with the same account code as separate assets. Duplicate Property No./QR values are rejected within the file and against the database |
 | Data-format validation | Numeric, integer, decimal, and date validation; catalog/unit must exist in Master Data |
 | Record verification | Server-side validation messages name the failing row and the corrective action |
 | Committed to the centralized database | Prisma `asset.create` / bulk create |
@@ -279,7 +279,7 @@ The described mechanism is real, with these specifics:
 Evidence:
 - `src/app/personnel/assets/actions.ts` lines 1441–1507 (required fields, numeric checks, duplicate checks), 1509–1548 (create), 1919–1970 (Excel duplicate handling).
 - `src/lib/qrcode.ts` lines 21–35 (QR derived from the unique asset ID).
-- `prisma/schema.prisma` — `Asset.property_number @unique`, `Asset.qr_code @unique`.
+- `prisma/schema.prisma` — `Asset.qr_code @unique`; `Asset.property_number` is a non-unique mirror of `account_code`.
 
 **Boundary:** The QR code is **derived** from the asset's unique ID rather than being a separately generated and persisted serial. If the scope means "each asset gets a unique scannable tag," that is true. If it means "the system generates and stores a distinct QR serial for every record at commit time," that is not exactly how it works — the `qr_code` column is optional and the displayed tag is computed from the record ID.
 

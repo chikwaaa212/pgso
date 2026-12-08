@@ -39,7 +39,7 @@ erDiagram
     %% ---------- Assets ----------
     ASSET {
         uuid id PK
-        varchar property_number UK
+        varchar property_number
         varchar qr_code UK
         varchar identifier
         varchar account_code
@@ -610,6 +610,8 @@ flowchart LR
    and the catalog match on the code, while `account_catalog.id` is a surrogate UUID.
    The same code may legitimately appear on many asset records and deliveries; only
    `account_catalog.account_code` is unique (one approved catalog entry per code).
+   `assets.property_number` is a legacy mirror of the account code, so it is not
+   unique either; `assets.qr_code` remains the unique Property No./QR identity.
 5. **JSONB snapshots are intentional.** `inspections.iar_data`, `iar_records.iar_data`,
    and `issuance_records.issuance_data` are immutable copies of what was printed; they
    are not normalized into child tables.
