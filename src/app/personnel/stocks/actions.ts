@@ -31,6 +31,8 @@ export interface InventoryAssignee {
 export interface InventoryRow {
   id: string
   item_name: string
+  /** Optional details from the delivery line ("Description" in the log form). */
+  item_description?: string | null
   account_code: string | null
   /** Whether the lot came from a Stocks or Assets delivery (null = unknown/manual). */
   delivery_kind: string | null
@@ -378,6 +380,35 @@ export async function getInventoryPage(
         unit_cost: r.unit_cost != null ? Number(r.unit_cost) : null,
       }
     })
+    // The optional per-item Description lives on the delivery line, not the
+    // inventory row. Resolve the latest non-empty one per (item name, unit) in
+    // a single query so the ledger can show it under the stock title.
+    try {
+      const names = Array.from(new Set(rows.map((r) => r.item_name.toLowerCase())))
+      if (names.length > 0) {
+        const nameList = Prisma.join(names.map((name) => Prisma.sql`${name}`))
+        const descriptions = await prisma.$queryRaw<
+          Array<{ item_name: string; unit: string | null; item_description: string }>
+        >`
+          SELECT DISTINCT ON (lower(item_name), unit)
+                 lower(item_name) AS item_name, unit, item_description
+            FROM delivery_items
+           WHERE lower(item_name) IN (${nameList})
+             AND item_description IS NOT NULL
+             AND btrim(item_description) <> ''
+           ORDER BY lower(item_name) ASC, unit ASC, created_at DESC NULLS LAST`
+        const byKey = new Map<string, string>()
+        for (const d of descriptions) {
+          byKey.set(`${d.item_name}|${d.unit ?? ''}`, d.item_description)
+        }
+        for (const row of mapped) {
+          row.item_description =
+            byKey.get(`${row.item_name.toLowerCase()}|${row.unit ?? ''}`) ?? null
+        }
+      }
+    } catch {
+      // Description is display-only — never block the ledger on it.
+    }
     // Assigned employees — everyone a PAR/ICS was issued this stock item to.
     // Two extra queries for the whole window (same pattern as the assets
     // registry), so the list can show and open the assignment history.

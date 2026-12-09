@@ -528,23 +528,20 @@ function PersonnelInventoryContent() {
                         className={assetStyles.cCode}
                         title={[item.account_code, accountText].filter(Boolean).join(' — ') || undefined}
                       >
-                        <span className={assetStyles.titleCell}>
-                          <span className={assetStyles.titleMain}>
-                            {item.account_code ?? '—'}
-                          </span>
-                          {accountText ? (
-                            <span className={assetStyles.titleDesc}>{accountText}</span>
-                          ) : null}
-                        </span>
+                        {item.account_code ?? '—'}
                       </td>
                       <td
                         className={assetStyles.cTitle}
-                        title={`${item.item_name}${item.location ? ` — ${item.location}` : ''}`}
+                        title={
+                          [item.item_name, item.item_description, accountText, item.location]
+                            .filter(Boolean)
+                            .join(' — ') || undefined
+                        }
                       >
                         <span className={assetStyles.titleCell}>
                           <span className={assetStyles.titleMain}>{item.item_name}</span>
                           <span className={assetStyles.titleDesc}>
-                            {item.location ?? '—'}
+                            {item.item_description || accountText || item.location || '—'}
                           </span>
                         </span>
                       </td>

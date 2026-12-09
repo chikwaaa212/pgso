@@ -1,21 +1,15 @@
 'use server'
 
 import { cookies, headers } from 'next/headers'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createStatelessAuthClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import prisma from '@/lib/prisma'
 import { writeAuditLog } from '@/lib/audit'
+import { authErrorMessage } from '@/lib/auth-error'
 import { withIdempotency } from '@/lib/idempotency'
-import { isMailerConfigured } from '@/lib/mailer'
+import { OTP_CODE_LENGTH } from '@/lib/otp'
 import { passwordPolicyError } from '@/lib/password-policy'
-import {
-  SIGNUP_CODE_LENGTH,
-  consumeSignupVerification,
-  findAuthUserByEmail,
-  findSignupVerificationUser,
-  issueSignupCode,
-  verifySignupCode,
-} from '@/lib/signup-verification'
+import { findAuthUserByEmail } from '@/lib/signup-verification'
 import { redirect, unstable_rethrow } from 'next/navigation'
 import type { LoginState, SignupState } from '@/types'
 import { OAUTH_PROVIDER, SIGNUP_ROLE_COOKIE, OAUTH_MODE_COOKIE, parseSignupRole, parseOAuthMode } from './oauth'
@@ -291,11 +285,11 @@ export async function login(
 /**
  * Self-registration with Email + Password + OTP (Super Admin approval required).
  *
- * The Supabase user is created unconfirmed through the Admin API, then a
- * 6-digit code is generated server-side and emailed through the project's
- * Gmail account (`GMAIL` + `APP_PASSWORD`). The profile is created PENDING —
- * after the code is verified the user still waits for a Super Admin to
- * approve (activate) the account before sign-in works.
+ * The Supabase user is created unconfirmed through the Admin API, then Supabase
+ * emails the 6-digit code from the project's "Confirm signup" template (its
+ * custom SMTP sender). The profile is created PENDING — after the code is
+ * verified the user still waits for a Super Admin to approve (activate) the
+ * account before sign-in works.
  */
 export async function signup(_prevState: SignupState, formData: FormData): Promise<SignupState> {
   const email = (((formData.get('email') as string) ?? '').trim().toLowerCase())
@@ -312,12 +306,6 @@ export async function signup(_prevState: SignupState, formData: FormData): Promi
   const passwordError = passwordPolicyError(password)
   if (passwordError) {
     return { error: passwordError }
-  }
-  if (!isMailerConfigured()) {
-    return {
-      error:
-        'Email verification is not configured. Add GMAIL and APP_PASSWORD to the environment, then try again.',
-    }
   }
 
   try {
@@ -380,7 +368,15 @@ export async function signup(_prevState: SignupState, formData: FormData): Promi
         }
 
         try {
-          await issueSignupCode({ userId, email, fullName: full_name })
+          // Let Supabase send the "Confirm signup" template (its custom SMTP),
+          // with {{ .Token }} rendered as the 6-digit code the UI asks for.
+          const supabase = await createClient()
+          const { error: sendError } = await supabase.auth.resend({
+            type: 'signup',
+            email,
+            options: { emailRedirectTo: `${await callbackOrigin()}/auth/callback` },
+          })
+          if (sendError) throw new Error(authErrorMessage(sendError))
         } catch (e) {
           if (createdNow) {
             // Roll back the half-made account so a retry starts clean.
@@ -429,14 +425,14 @@ export async function verifySignupOtp(
 
   if (!email || !token) {
     return {
-      error: `Email and ${SIGNUP_CODE_LENGTH}-digit code are required.`,
+      error: `Email and ${OTP_CODE_LENGTH}-digit code are required.`,
       needsVerification: true,
       email,
     }
   }
   if (!/^\d{6}$/.test(token)) {
     return {
-      error: `Enter the ${SIGNUP_CODE_LENGTH}-digit code from your email.`,
+      error: `Enter the ${OTP_CODE_LENGTH}-digit code from your email.`,
       needsVerification: true,
       email,
     }
@@ -447,19 +443,21 @@ export async function verifySignupOtp(
       formData.get('idempotencyKey') as string,
       'auth:verify-signup-otp',
       async () => {
-        const check = await verifySignupCode(email, token)
-        if (!check.ok) throw new Error(check.error)
-
-        const admin = createAdminClient()
-        const { error } = await admin.auth.admin.updateUserById(check.userId, {
-          email_confirm: true,
+        // Supabase validates the emailed OTP and confirms the address. The
+        // stateless client is used so verifying does not create a browser
+        // session for a still-pending account (middleware would sign it out).
+        const auth = createStatelessAuthClient()
+        const { data: verified, error } = await auth.auth.verifyOtp({
+          email,
+          token,
+          type: 'signup',
         })
-        if (error) throw new Error(error.message)
+        if (error || !verified.user) {
+          throw new Error(authErrorMessage(error ?? { message: 'Verification failed.' }))
+        }
 
-        await consumeSignupVerification(check.verificationId)
-
-        const { data: userData } = await admin.auth.admin.getUserById(check.userId)
-        const metadata = userData?.user?.user_metadata ?? {}
+        const userId = verified.user.id
+        const metadata = verified.user.user_metadata ?? {}
         const fullName =
           ((metadata.full_name as string | undefined)?.trim() ?? '') ||
           email.split('@')[0] ||
@@ -468,10 +466,10 @@ export async function verifySignupOtp(
 
         try {
           await prisma.profile.upsert({
-            where: { id: check.userId },
+            where: { id: userId },
             update: { full_name: fullName, role: metaRole, status: 'pending' },
             create: {
-              id: check.userId,
+              id: userId,
               full_name: fullName,
               role: metaRole,
               status: 'pending',
@@ -484,7 +482,7 @@ export async function verifySignupOtp(
 
         try {
           await writeAuditLog({
-            userId: check.userId,
+            userId,
             action: 'auth:signup_verified',
             module: 'auth',
             details: {
@@ -496,7 +494,7 @@ export async function verifySignupOtp(
           // best-effort
         }
 
-        return { role: metaRole, userId: check.userId }
+        return { role: metaRole, userId }
       }
     )
 
@@ -516,7 +514,7 @@ export async function verifySignupOtp(
   }
 }
 
-/** Re-sends the signup verification code through Gmail. */
+/** Re-sends the signup confirmation code through Supabase. */
 export async function resendSignupOtp(
   _prevState: SignupState,
   formData: FormData
@@ -529,11 +527,13 @@ export async function resendSignupOtp(
       formData.get('idempotencyKey') as string,
       'auth:resend-signup-otp',
       async () => {
-        const userId = await findSignupVerificationUser(email)
-        if (!userId) {
-          throw new Error('No pending signup found for this email. Sign up again.')
-        }
-        await issueSignupCode({ userId, email })
+        const supabase = await createClient()
+        const { error } = await supabase.auth.resend({
+          type: 'signup',
+          email,
+          options: { emailRedirectTo: `${await callbackOrigin()}/auth/callback` },
+        })
+        if (error) throw new Error(authErrorMessage(error))
         return { sent: true }
       }
     )

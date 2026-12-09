@@ -1,6 +1,7 @@
 import 'server-only'
 
 import { createServerClient } from '@supabase/ssr'
+import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { cookies } from 'next/headers'
 
 /**
@@ -43,6 +44,28 @@ export async function createClient(
             // The middleware refreshes the session, so this can be ignored.
           }
         },
+      },
+    }
+  )
+}
+
+/**
+ * Stateless Auth client for verifying emailed OTPs.
+ *
+ * Uses the anon key with no cookie/session persistence, so a successful
+ * `verifyOtp` confirms the address **without** signing the browser in. That
+ * matters for pending self-registrations (middleware would sign them out) and
+ * for the password-reset handoff.
+ */
+export function createStatelessAuthClient() {
+  return createSupabaseClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    {
+      auth: {
+        autoRefreshToken: false,
+        persistSession: false,
+        detectSessionInUrl: false,
       },
     }
   )

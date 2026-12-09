@@ -964,15 +964,14 @@ NEXT_PUBLIC_SUPABASE_URL="https://<project>.supabase.co"
 NEXT_PUBLIC_SUPABASE_ANON_KEY="<anon-key>"
 SUPABASE_SERVICE_ROLE_KEY="<service-role-key>"
 NEXT_PUBLIC_APP_URL="http://localhost:3000"
-GMAIL="your.address@gmail.com"
-APP_PASSWORD="<16-character Google App Password>"
 ```
 
-`GMAIL` + `APP_PASSWORD` power the email/password sign-up flow: the app emails a
-6-digit verification code before the account waits for Super Admin approval.
-Generate an App Password at **Google Account → Security → 2-Step Verification →
-App passwords** (2-Step Verification must be on). Google sign-up keeps working
-without them.
+Email/password sign-up and password reset use **Supabase Auth email templates**
+plus the project's SMTP settings: the app asks Supabase to send the 6-digit
+code, and verifies it with `verifyOtp`. Configure the **Confirm signup** and
+**Reset Password** templates to include `{{ .Token }}` — copy-paste versions
+are in [`docs/auth-email-templates.md`](docs/auth-email-templates.md).
+`GMAIL`/`APP_PASSWORD` are no longer read by these flows.
 
 For a Supabase project, use the pooler host on port `6543` for `DATABASE_URL`
 (add `?pgbouncer=true`) and the session pooler on `5432` for `DIRECT_URL`
@@ -1056,10 +1055,10 @@ Open [http://localhost:3000](http://localhost:3000).
 | `SUPER_ADMIN_EMAIL` | — | Email used by `scripts/seed-super-admin.ts` |
 | `SUPER_ADMIN_PASSWORD` | — | Password for the bootstrap Super Admin (12+ characters) |
 | `SUPER_ADMIN_NAME` | — | Display name for the bootstrap Super Admin |
-| `GMAIL` | — | Gmail address used to send signup + password-reset codes (required for email sign-up/reset) |
-| `APP_PASSWORD` | — | Google App Password for `GMAIL` (required for email sign-up) |
-| `MAIL_FROM_NAME` | — | Display name on verification emails (defaults to `PGSO PSMS`) |
-| `SIGNUP_OTP_SECRET` | — | Extra HMAC secret for signup codes (defaults to the service-role key) |
+| `SIGNUP_OTP_SECRET` | — | HMAC secret for the short-lived password-reset handoff token (defaults to the service-role key) |
+| `GMAIL` | — | Legacy — unused; signup/reset codes are sent by Supabase Auth templates |
+| `APP_PASSWORD` | — | Legacy — unused; kept for the old nodemailer sender |
+| `MAIL_FROM_NAME` | — | Legacy — display name on the old nodemailer sender |
 | `PERF_TRACE` | — | Set to `1` to emit `Server-Timing` headers and middleware timing logs |
 
 > **Never commit `.env`, `.env.local`, or service-role keys.** The `.gitignore` excludes local env files; keep it that way.

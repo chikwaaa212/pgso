@@ -146,7 +146,7 @@ npm run build
 
 Required to boot: `DATABASE_URL`, `DIRECT_URL`, `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `NEXT_PUBLIC_APP_URL`.
 
-Optional: `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` (without them the app still works, with slower middleware), `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_PASSWORD`, `SUPER_ADMIN_NAME`, `GMAIL`, `APP_PASSWORD` (Gmail SMTP for signup verification codes), `MAIL_FROM_NAME`, `SIGNUP_OTP_SECRET`, `PERF_TRACE`.
+Optional: `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` (without them the app still works, with slower middleware), `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_PASSWORD`, `SUPER_ADMIN_NAME`, `SIGNUP_OTP_SECRET` (signs the password-reset handoff token), `PERF_TRACE`. Signup/reset OTP emails are sent by Supabase Auth templates (see `docs/auth-email-templates.md`); the legacy `GMAIL`, `APP_PASSWORD`, and `MAIL_FROM_NAME` variables are unused.
 
 Full list and setup instructions are in `README.md` sections 10–12.
 

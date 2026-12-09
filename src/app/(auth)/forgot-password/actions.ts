@@ -1,18 +1,12 @@
 'use server'
 
-import prisma from '@/lib/prisma'
 import { writeAuditLog } from '@/lib/audit'
+import { authErrorMessage } from '@/lib/auth-error'
 import { withIdempotency } from '@/lib/idempotency'
-import { isMailerConfigured } from '@/lib/mailer'
+import { issueResetHandoffToken, resolveResetHandoffToken } from '@/lib/otp'
 import { passwordPolicyError } from '@/lib/password-policy'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { findAuthUserByEmail } from '@/lib/signup-verification'
-import {
-  consumePasswordReset,
-  issuePasswordResetCode,
-  resolveResetToken,
-  verifyPasswordResetCode,
-} from '@/lib/password-reset'
+import { createClient, createStatelessAuthClient } from '@/lib/supabase/server'
 import type { PasswordResetState } from '@/types'
 
 const CODE_PATTERN = /^\d{6}$/
@@ -21,7 +15,23 @@ function readEmail(formData: FormData): string {
   return (((formData.get('email') as string) ?? '').trim()).toLowerCase()
 }
 
-/** Step 1 — emails a reset code to the account's address. */
+/**
+ * Public origin for the link Supabase puts in the reset email. The app only
+ * verifies the emailed code, so the link target is secondary; keep it on the
+ * reset page in case a user clicks through.
+ */
+function appOrigin(): string {
+  return (
+    (process.env.NEXT_PUBLIC_APP_URL ?? '').trim().replace(/\/+$/, '') ||
+    'http://localhost:3000'
+  )
+}
+
+/**
+ * Step 1 — asks Supabase to email its "Reset password" template. Supabase
+ * deliberately reports success for unknown addresses, so this no longer
+ * reveals whether an account exists.
+ */
 export async function requestPasswordReset(
   _prevState: PasswordResetState,
   formData: FormData
@@ -31,31 +41,17 @@ export async function requestPasswordReset(
   if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
     return { error: 'Enter a valid email address.' }
   }
-  if (!isMailerConfigured()) {
-    return {
-      error:
-        'Email verification is not configured. Add GMAIL and APP_PASSWORD to the environment, then try again.',
-    }
-  }
 
   try {
     await withIdempotency(
       formData.get('idempotencyKey') as string,
       'auth:request-password-reset',
       async () => {
-        const user = await findAuthUserByEmail(email)
-        if (!user) {
-          throw new Error('No account found for this email address.')
-        }
-        const profile = await prisma.profile.findUnique({
-          where: { id: user.id },
-          select: { full_name: true },
+        const supabase = await createClient()
+        const { error } = await supabase.auth.resetPasswordForEmail(email, {
+          redirectTo: `${appOrigin()}/forgot-password`,
         })
-        await issuePasswordResetCode({
-          userId: user.id,
-          email,
-          fullName: profile?.full_name,
-        })
+        if (error) throw new Error(authErrorMessage(error))
         return { sent: true }
       }
     )
@@ -65,7 +61,7 @@ export async function requestPasswordReset(
   }
 }
 
-/** Re-sends a reset code. */
+/** Re-sends the Supabase recovery code. */
 export async function resendPasswordResetCode(
   _prevState: PasswordResetState,
   formData: FormData
@@ -78,17 +74,11 @@ export async function resendPasswordResetCode(
       formData.get('idempotencyKey') as string,
       'auth:resend-password-reset',
       async () => {
-        const user = await findAuthUserByEmail(email)
-        if (!user) throw new Error('No account found for this email address.')
-        const profile = await prisma.profile.findUnique({
-          where: { id: user.id },
-          select: { full_name: true },
+        const supabase = await createClient()
+        const { error } = await supabase.auth.resetPasswordForEmail(email, {
+          redirectTo: `${appOrigin()}/forgot-password`,
         })
-        await issuePasswordResetCode({
-          userId: user.id,
-          email,
-          fullName: profile?.full_name,
-        })
+        if (error) throw new Error(authErrorMessage(error))
         return { sent: true }
       }
     )
@@ -102,7 +92,11 @@ export async function resendPasswordResetCode(
   }
 }
 
-/** Step 2 — checks the code and returns a short-lived reset token. */
+/**
+ * Step 2 — verifies the recovery code with Supabase and returns a short-lived,
+ * server-signed handoff token authorising the password change. The stateless
+ * client is used so verifying does not create a real sign-in session.
+ */
 export async function confirmPasswordResetCode(
   _prevState: PasswordResetState,
   formData: FormData
@@ -130,12 +124,22 @@ export async function confirmPasswordResetCode(
       formData.get('idempotencyKey') as string,
       'auth:confirm-password-reset',
       async () => {
-        const check = await verifyPasswordResetCode(email, token)
-        if (!check.ok) throw new Error(check.error)
-        return { resetToken: check.resetToken }
+        const auth = createStatelessAuthClient()
+        const { data, error } = await auth.auth.verifyOtp({
+          email,
+          token,
+          type: 'recovery',
+        })
+        if (error || !data.user) {
+          throw new Error(authErrorMessage(error ?? { message: 'Verification failed.' }))
+        }
+        return { resetToken: issueResetHandoffToken(data.user.id) }
       }
     )
-    return { email, resetToken: (outcome.result as { resetToken: string }).resetToken }
+    return {
+      email,
+      resetToken: (outcome.result as { resetToken: string }).resetToken,
+    }
   } catch (e) {
     return {
       error: e instanceof Error ? e.message : 'Verification failed.',
@@ -145,7 +149,7 @@ export async function confirmPasswordResetCode(
   }
 }
 
-/** Step 3 — validates the reset token and sets the new password. */
+/** Step 3 — validates the handoff token and sets the new password. */
 export async function resetPasswordWithCode(
   _prevState: PasswordResetState,
   formData: FormData
@@ -166,31 +170,29 @@ export async function resetPasswordWithCode(
     return { error: passwordError, email, resetToken: token }
   }
 
+  const userId = resolveResetHandoffToken(token)
+  if (!userId) {
+    return { error: 'This reset session expired. Start the reset again.' }
+  }
+
   try {
     await withIdempotency(
       formData.get('idempotencyKey') as string,
       'auth:reset-password',
       async () => {
-        const target = await resolveResetToken(email, token)
-        if (!target) {
-          throw new Error('This reset session expired. Start the reset again.')
-        }
-
         const admin = createAdminClient()
-        const { error } = await admin.auth.admin.updateUserById(target.userId, {
+        const { error } = await admin.auth.admin.updateUserById(userId, {
           password,
         })
-        if (error) throw new Error(error.message)
-
-        await consumePasswordReset(target.verificationId)
+        if (error) throw new Error(authErrorMessage(error))
 
         try {
           await writeAuditLog({
-            userId: target.userId,
+            userId,
             action: 'auth:password_reset',
             module: 'auth',
             details: {
-              purpose: 'Password reset via emailed code',
+              purpose: 'Password reset via Supabase email code',
               summary: `Password reset for ${email}`,
             },
           })

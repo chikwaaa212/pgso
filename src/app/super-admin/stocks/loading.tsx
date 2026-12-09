@@ -10,7 +10,6 @@ import actionStyles from "@/app/personnel/dashboard/page.module.css";
 
 const HEADERS = [
   "Account Code",
-  "Type",
   "Stock Title",
   "Qty Available",
   "Availability",
@@ -84,13 +83,7 @@ export default function InventoryLoading() {
               {Array.from({ length: 10 }).map((_, r) => (
                 <tr key={r} style={{ opacity: 1 - r * 0.05 }}>
                   <td>
-                    <div className={styles.itemCell}>
-                      <TextPulse className="h-3.5 w-24" />
-                      <TextPulse className="h-2.5 w-28" />
-                    </div>
-                  </td>
-                  <td>
-                    <TextPulse className="h-3.5 w-16" />
+                    <TextPulse className="h-3.5 w-20" />
                   </td>
                   <td>
                     <div className={styles.itemCell}>

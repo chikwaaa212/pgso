@@ -53,6 +53,50 @@ export function generateResetToken(): string {
   return randomBytes(32).toString('hex')
 }
 
+/**
+ * Short-lived, stateless handoff between "recovery code verified" and "set a
+ * new password". Supabase verifies the OTP; we only need to carry the proven
+ * user id to the next server action without creating an auth session (which
+ * middleware would treat as a real sign-in). The token is HMAC-signed with the
+ * same server-only secret as the codes and never stored.
+ */
+interface ResetHandoffPayload {
+  sub: string
+  exp: number
+}
+
+function signHandoffPayload(payload: string): string {
+  return createHmac('sha256', hashSecret()).update(`handoff:${payload}`).digest('hex')
+}
+
+export function issueResetHandoffToken(
+  userId: string,
+  ttlMinutes = RESET_TOKEN_TTL_MINUTES
+): string {
+  const payload = Buffer.from(
+    JSON.stringify({ sub: userId, exp: Date.now() + ttlMinutes * 60 * 1000 })
+  ).toString('base64url')
+  return `${payload}.${signHandoffPayload(payload)}`
+}
+
+/** Returns the user id behind a valid, unexpired handoff token, else null. */
+export function resolveResetHandoffToken(token: string): string | null {
+  const [payload, signature] = (token ?? '').split('.')
+  if (!payload || !signature) return null
+  if (!codesMatch(signature, signHandoffPayload(payload))) return null
+
+  try {
+    const data = JSON.parse(
+      Buffer.from(payload, 'base64url').toString('utf8')
+    ) as Partial<ResetHandoffPayload>
+    if (typeof data.sub !== 'string' || typeof data.exp !== 'number') return null
+    if (Date.now() > data.exp) return null
+    return data.sub
+  } catch {
+    return null
+  }
+}
+
 export function codesMatch(a: string, b: string): boolean {
   const left = Buffer.from(a)
   const right = Buffer.from(b)
